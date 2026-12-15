@@ -1,0 +1,203 @@
+"""Pydantic schemas.
+
+ReportCreate is the *creation model*: everything the farmer's first send
+contains. Intimation fields (intimated_at, docket_number) are deliberately
+absent - they arrive later via PATCH /intimation and must not change
+payload_hash (spec section 5).
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .constants import CROP_TYPES, ODISHA_DISTRICTS, SUPPORTED_LOCALES
+from .models import CaptureSource, ClaimType, PhotoKind, Tenure
+
+
+def _as_utc(value) -> datetime:
+    """Normalise every datetime to UTC (spec: 'UTC times').
+
+    Naive datetimes are assumed to be UTC - documented client contract:
+    always send ISO-8601 with an explicit offset (new Date().toISOString()).
+    """
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+class ReportCreate(BaseModel):
+    # extra="forbid": the payload_hash must cover EXACTLY what was validated.
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str = Field(min_length=36, max_length=36)
+    farmer_name: str = Field(min_length=1, max_length=120)
+    phone: str = Field(pattern=r"^\+?[0-9]{10,13}$")
+    district: str
+    village: str = Field(min_length=1, max_length=120)
+    survey_number: str | None = Field(default=None, max_length=60)
+    tenure: Tenure
+    crop_type: str
+    claim_type: ClaimType
+    insurance_application_no: str | None = Field(default=None, max_length=60)
+    damage_observed_at: datetime
+    damaged_area_acres: float = Field(gt=0, le=10000)
+    estimated_loss_pct: float = Field(ge=0, le=100)
+    filed_by_helper: bool
+    submitted_locale: str
+    consent_at: datetime
+    consent_version: str = Field(min_length=1, max_length=32)
+
+    @field_validator("damage_observed_at", "consent_at")
+    @classmethod
+    def _utc(cls, v) -> datetime:
+        return _as_utc(v)
+
+    @field_validator("district")
+    @classmethod
+    def _district_code(cls, v: str) -> str:
+        v = v.strip().upper()
+        if v not in ODISHA_DISTRICTS:
+            raise ValueError("district must be one of the Odisha district codes")
+        return v
+
+    @field_validator("crop_type")
+    @classmethod
+    def _crop_code(cls, v: str) -> str:
+        v = v.strip().upper()
+        if v not in CROP_TYPES:
+            raise ValueError("crop_type must be a known crop code")
+        return v
+
+    @field_validator("submitted_locale")
+    @classmethod
+    def _locale(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v not in SUPPORTED_LOCALES:
+            raise ValueError("submitted_locale must be en, hi or or")
+        return v
+
+
+class PhotoUploadMeta(BaseModel):
+    """Form fields accompanying the photo binary; validated in the route
+    so bad coordinates/kinds become 422s instead of silent junk rows."""
+    model_config = ConfigDict(extra="forbid")
+
+    kind: PhotoKind
+    client_sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+    capture_source: CaptureSource = CaptureSource.UNKNOWN
+    captured_at: datetime | None = None
+    gps_accuracy_m: float | None = Field(default=None, ge=0)
+    location_lat: float | None = Field(default=None, ge=-90, le=90)
+    location_lon: float | None = Field(default=None, ge=-180, le=180)
+
+    @field_validator("captured_at")
+    @classmethod
+    def _utc(cls, v) -> datetime | None:
+        return _as_utc(v) if v is not None else v
+
+
+class ReportSummary(BaseModel):
+    """Public demo list item: NO personal fields (phase 1 rule)."""
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    district: str
+    crop_type: str
+    claim_type: str
+    tenure: str
+    review_status: str
+    received_at: datetime
+    photo_count: int
+    has_photo: bool
+    window_72h_status: str
+
+    @field_validator("received_at")
+    @classmethod
+    def _utc(cls, v):
+        return _as_utc(v)
+
+
+class ReportSubmitIn(BaseModel):
+    """POST /reports/{id}/submit - the exact frozen photo set."""
+    model_config = ConfigDict(extra="forbid")
+
+    photo_ids: list[str] = Field(min_length=1)
+
+    @field_validator("photo_ids")
+    @classmethod
+    def _unique(cls, v: list[str]) -> list[str]:
+        if len(set(v)) != len(v):
+            raise ValueError("photo_ids must not contain duplicates")
+        return v
+
+
+class ReportIntimationIn(BaseModel):
+    """PATCH /reports/{id}/intimation - NOT part of the creation payload."""
+    model_config = ConfigDict(extra="forbid")
+
+    intimated_at: datetime
+    docket_number: str = Field(min_length=1, max_length=64)
+
+    @field_validator("intimated_at")
+    @classmethod
+    def _utc(cls, v) -> datetime:
+        return _as_utc(v)
+
+    @field_validator("docket_number")
+    @classmethod
+    def _trim(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("docket_number must not be blank")
+        return v
+
+
+class ReceiptOut(BaseModel):
+    """Server receipt. Identity fields are immutable after submit; the
+    window_72h_status is recomputed live (it can change with an intimation).
+
+    Datetimes are normalised to UTC-aware so serialisation is deterministic
+    across DB round-trips (SQLite hands back naive datetimes)."""
+    report_id: str
+    submitted_at: datetime | None
+    received_at: datetime
+    photo_count: int
+    window_72h_status: str
+
+    @field_validator("submitted_at", "received_at")
+    @classmethod
+    def _utc(cls, v):
+        return _as_utc(v) if v is not None else v
+
+
+class IntimationReceiptOut(ReceiptOut):
+    intimated_at: datetime
+    docket_number: str
+
+    @field_validator("intimated_at")
+    @classmethod
+    def _utc2(cls, v):
+        return _as_utc(v)
+
+
+class EventOut(BaseModel):
+    id: str
+    name: str
+    region: str
+    starts_at: datetime
+    is_active: bool
+
+
+class ActiveEventsOut(BaseModel):
+    events: list[EventOut]
+    flood: dict  # GeoJSON FeatureCollection + source metadata (empty stub in phase 1)
+
+
+class HealthOut(BaseModel):
+    status: str
+    db: str
+    demo_mode: bool
+    version: str

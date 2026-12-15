@@ -1,0 +1,358 @@
+# Crop Damage Evidence Companion — Project Status Report
+
+**Date:** 2026-12-10 · **Phase 1: COMPLETE (with audit fixes applied)** · **Prepared for team review**
+
+This report is self-contained: it covers what is built, what was verified, every bug found
+and fixed in the audit pass, what remains (phases 2–6), improvements we suggest, and the
+product decisions we need the team to make before Phase 2 starts.
+
+---
+
+## 1. Executive summary (TL;DR)
+
+We built and verified **Phase 1 (thin slice)** of an offline-first PWA (EN/HI/OR) that helps
+farmers collect and keep crop-damage **evidence** — explicitly **not** an official claim
+portal. A farmer can fill one form, attach one photo, work fully offline (everything is
+queued in IndexedDB), then sync idempotently to a FastAPI + PostGIS backend, and see a
+demo list containing **zero personal fields**.
+
+- **Working today:** local Docker PostGIS + Alembic schema, idempotent report/photo APIs
+  with token auth and strict conflict ordering, offline-first PWA with outbox sync,
+  three-language UI with consent gate and "not an official report" disclaimer, demo
+  banner, upload byte/pixel limits, deploy configs for Vercel + Render.
+- **Quality:** 12 backend tests passing in 0.40 s; production build green; bundle
+  113 kB gzip; service-worker precache 391 KiB; live-server smoke test passed
+  (boot, CORS preflight with `X-Upload-Token`, 403 gate).
+- **Audit pass found and fixed 13 bugs**, including one P0 that would have crashed the
+  database migration on first run, and one that could permanently wedge queued photos.
+- **Blocked decisions for the team (Section 7):** photo-retake semantics, deploy storage
+  trade-off, 3-photo cap, gallery-photo timestamp semantics, one unsourced rule claim.
+- **Not yet done:** phases 2–6 (reliability receipts, farmer UX polish, officer dashboard
+  + privacy, trust signals + flood layer, demo mode + CI). Plan in Section 8.
+
+---
+
+## 2. What has been done (Phase 1 deliverables)
+
+### 2.1 Backend — `backend/` (FastAPI · SQLAlchemy 2.0 · Alembic · Pillow)
+
+| Artifact | What it does |
+|---|---|
+| `app/models.py` | `events`, `reports`, `photos` tables per the data model. Uppercase code enums stored as `VARCHAR+CHECK` (portable, readable), `trust_flags` is JSONB on Postgres / JSON on SQLite via `with_variant`. |
+| `app/schemas.py` | `ReportCreate` = the **creation model** (intimation fields deliberately excluded so `payload_hash` can never change). UTC-normalising validators; district/crop/locale validated against code lists — never free text. |
+| `app/hashing.py` | Canonical `payload_hash` (validated model → normalised numbers → sorted keys → fixed separators) and upload-token hashing (`sha256` + `hmac.compare_digest`). |
+| `app/routers/reports.py` | `PUT /reports/{id}` (INSERT … ON CONFLICT DO NOTHING; 201/200/409/403/410 per the conflict order), `PUT /reports/{id}/photos/{photo_id}` (sha256 verify, decode check, byte + pixel limits, idempotent retries, storage key contains the sha256), `GET /reports/summary` (demo-only, no PII). |
+| `app/routers/health.py`, `events.py` | Health with real DB check; active events + flood GeoJSON stub with `is_synthetic: true`. |
+| `app/db.py` | `insert_ignore()` helper: dialect-aware `ON CONFLICT (id) DO NOTHING` (Postgres for prod, SQLite for tests). |
+| `app/storage.py` | Tiny storage interface + local-disk driver (path-traversal guarded, atomic writes). Supabase-bucket driver drops in at Phase 4. |
+| `alembic/` | Initial migration (PostGIS extension, 3 tables, seeded SAMPLE Odisha event) + `include_object` hook that protects `spatial_ref_sys`/tiger/topology tables from autogenerate. |
+| `tests/` | 12 tests (inventory in Appendix A). |
+
+### 2.2 Frontend — `frontend/` (React 19 · TS · Vite 8 · Tailwind 4 · Dexie · vite-plugin-pwa)
+
+| Artifact | What it does |
+|---|---|
+| `src/db.ts` | Dexie schema: `drafts`, `photos` (blobs), `outbox`, `meta`. `navigator.storage.persist()` requested. Local copies never deleted before a receipt (receipts land in Phase 2). |
+| `src/lib/sync.ts` | Outbox runner: **create → photos per report**, Web Locks with in-memory fallback, exponential backoff + jitter, parked ops for 403/409/422, terminal 410 deletes the local copy. Triggers: open, `online`, 60 s timer, "Sync now". |
+| `src/lib/image.ts`, `crypto.ts`, `api.ts` | Canvas compression to ~300 kB, `crypto.subtle` SHA-256, 256-bit device-generated upload tokens (sent in `X-Upload-Token`, never a URL). |
+| `src/i18n/` | EN/HI/OR JSON catalogs. **All HI/OR strings carry `__meta__: NEEDS NATIVE SPEAKER REVIEW`.** Disclaimer ("not an official report", "syncing is not reporting", `tel:14447`) in all three languages. |
+| `src/components/` | Form (district picker, tenancy, claim type, consent gate, separate camera/file buttons so `capture_source` is honest), review/freeze screen, demo list (non-personal fields), demo banner, status pill ("Ready for offline use", online/offline, pending count, Sync now). |
+| `vite.config.ts` | Workbox precache of app shell; **`NetworkOnly` for `/api/*` and `*.supabase.*`** so private data never enters Cache Storage; bundled fallback event so reports can be created with zero network. |
+| `public/` | PWA manifest + icons (AI-generated placeholder source kept in `design-assets/`). |
+
+### 2.3 Ops — root
+
+`docker-compose.yml` (PostGIS 16, host port 5433) · `Makefile` (db-up/migrate/api/web/test-api/build-web) · `deploy/render.yaml` (API blueprint with Supabase-pooler guidance) · `frontend/vercel.json` (SPA rewrite + security headers) · `README.md` (decision log, verified facts with sources, checklist, limitations).
+
+### 2.4 Domain safety (never-cut requirements — all present)
+
+✅ "Not an official report / syncing is not reporting" disclaimer in 3 languages ·
+✅ `tel:14447` helpline button · 72-hour guidance text with `last_checked` framing ·
+✅ "never tell a farmer they are covered" stance in copy ·
+✅ consent notice + `consent_at`/`consent_version` inside the immutable payload ·
+✅ demo banner against real details ·
+✅ upload size limit + image decode/pixel checks from day one ·
+✅ nothing labeled "verified"/"fraud" anywhere.
+
+---
+
+## 3. Verification status (what actually ran)
+
+| Check | Result |
+|---|---|
+| Backend unit/integration tests (SQLite) | **12 passed in 0.40 s** |
+| Frontend production build (`tsc -b && vite build`) | **green**, PWA generated (13 precache entries) |
+| Live-server smoke test (uvicorn) | boot ✅ · `/health` ✅ (returns `db:"error"` only because this sandbox has no Docker) · CORS preflight allows `X-Upload-Token` ✅ · missing token → 403 ✅ |
+| Migration constructs (sa.Enum kwargs, JSONB variant, Alembic `execute` semantics) | verified by direct construction + source inspection (see BUG-1) |
+| Measured bundle numbers | JS **113.16 kB gzip** (360.39 raw) · CSS 3.38 kB gzip · precache **390.81 KiB** |
+| Trilingual UI, offline airplane test on real device, real PostGIS migration | **not run here** — first items on the team's verification checklist (README §Verification) |
+
+---
+
+## 4. Bug register — audit pass (2026-12-10)
+
+All fixed unless noted. Severity: **P0** breaks core flow · **P1** data/500 risk ·
+**P2** correctness/UX · **P3** polish.
+
+| # | Sev | Where | Bug | Fix |
+|---|---|---|---|---|
+| BUG-1 | **P0** | `alembic/versions/20261210_0001…` | Seed insert called `op.execute(sa.text(…), params)` — Alembic's `execute()` takes `execution_options` as **keyword-only** 2nd arg (verified against installed Alembic 1.20.1 source). `alembic upgrade head` would die with `TypeError` after creating all tables. | Bind params through `op.get_bind().execute(text, params)`. |
+| BUG-2 | **P1** | `routers/reports.py` photo PUT | Concurrent uploads of two photo ids for the same `kind` both pass the pre-check → one hits `UNIQUE(report_id,kind)` → unhandled `IntegrityError` → **HTTP 500 + orphaned storage file**. (Spec Phase 2 explicitly tests concurrent retries.) | `try/except IntegrityError` → rollback, delete the just-written file, return 409. |
+| BUG-3 | **P1** | `routers/reports.py` report PUT | `event_id` never checked against `events` → FK violation → **HTTP 500** on create with a bogus event. | Validate first → 422. Regression test added. |
+| BUG-4 | **P1** | `routers/reports.py` `_validate_image` | Decompression-bomb guard ran **after** full decode (PIL's default cap is ~178 MP) — a tiny crafted file could exhaust memory before the pixel check. | `Image.MAX_IMAGE_PIXELS = settings.max_image_pixels` (24 MP) set at import so PIL refuses during decode. |
+| BUG-5 | **P2** | `routers/reports.py` photo PUT | Photo metadata accepted unvalidated (`location_lat=999` etc. stored fine). The `PhotoUploadMeta` schema existed but was **dead code** — never used. | Route now validates form fields through `PhotoUploadMeta` → 422 on bad ranges/enum codes. Test added. |
+| BUG-6 | **P2** | `lib/sync.ts` `flush()` | Photo ops ran even when their report's **create** op had failed/network-backoffed → photo PUT for an unknown report → 404 → parked forever → report wedged even after the create eventually succeeded. | Per-report gate: photo ops only run when that report's create op is acknowledged. |
+| BUG-7 | **P2** | `ReviewScreen` | Showed green **"Synced"** even when offline with everything still queued (and even printed "not yet received" under it — contradictory). | After send, counts remaining ops: green "Synced" only when zero remain; otherwise amber "Waiting to sync — not yet received by server". |
+| BUG-8 | **P2** | `ReportForm` | `buildPayload()` dereferenced `event!` before the async event lookup resolved → crash on fast/offline submit attempts. | `validate()` guards `!event`; action buttons disabled until the event resolves (bundled fallback resolves this instantly anyway). |
+| BUG-9 | **P2** | `ReportForm.persistDraft` | IndexedDB `QuotaExceededError` (common on low-end Android) surfaced as an **unhandled promise rejection**, silent data loss. | Caught and mapped to a localized "device out of storage" message (new i18n keys, HI/OR marked). |
+| BUG-10 | **P2 (a11y)** | `ReportForm` | Labels not associated with inputs (`htmlFor`/`id` missing) — screen readers announced un-named fields. WCAG 4.1.2 failure. | `id`/`htmlFor` added to all 12 fields. |
+| BUG-11 | **P3** | `ReportForm.onPhotoChosen` | Image-compression failure displayed "No photo yet" (wrong, misleading message). | New `photo.error` key in all 3 locales. |
+| BUG-12 | **P3** | `lib/sync.ts` `markFullySynced` | Pending count excluded parked ops; a state-transition race could label an errored report "synced". | Strict rule: **all** ops acknowledged (`done === 1`) before "synced". |
+| BUG-13 | **P3** | `schemas.py` | Unused `ReportUpsertResult` schema (dead code). | Removed. |
+| IMP-1 | perf | `public/icons` | 3 unoptimized PNGs (350 KiB) dominated the service-worker precache (719.88 KiB). | Palette-quantized + optimized: icons now 19 KiB total; **precache 390.81 KiB (−46%)**. |
+
+**Also verified clean** (audited, no change needed): conflict order 403→410→409 on every
+write; canonical hash equality across timezone representations (test-proven); storage-key
+path-traversal guard; constant-time token compare; `ON CONFLICT DO NOTHING` rowcount
+semantics on both dialects; CORS allowlist; "no PII in summary" test.
+
+### Known gaps we did **not** fix (documented, deliberate)
+
+- **Migration has never run against real Postgres** (this build sandbox has no Docker).
+  Construct-level risks were verified individually; `make migrate` is checklist item 2 on
+  the first real run.
+- iOS Safari quirks (camera `capture` behaviour, IndexedDB eviction) untested.
+- `photos.captured_at` is left **null** for now — device time at selection is *not* capture
+  time (spec 6.7), and we refuse to store misleading data. Decision needed (Section 7).
+- No rate limiting yet (spec Phase 4/6 scope).
+
+---
+
+## 5. Requirement flags (spec issues raised before coding — working rule 8)
+
+1. **Freeze contradiction:** *"editable until first upload attempt"* vs *"no new photos
+   after submit"* imply different freeze points. Implemented: **payload** freezes at first
+   upload attempt; **photo set** can grow until submit (Phase 2); an uploaded photo is
+   immutable (200 same bytes / 409 different). → **Team decision D1.**
+2. **"Local disk for development only" vs "Deploy at once":** Render free disks are
+   ephemeral. Phase 1 deploys demo-grade with the disk driver; Supabase Storage driver is
+   a drop-in at Phase 4. → **Team decision D2.**
+3. **`photos.location?` has no type in the spec** → implemented as `location_lat/lon`
+   floats + `gps_accuracy_m`; revisit `geography(Point,4326)` at the flood-signal phase.
+4. **"Future `intimated_at`"** → checked against **server UTC at write time** with ±15 min
+   clock-skew grace (strict "now" breaks skewed phones).
+5. **Phase-1 "listed" vs officer-only `GET /reports`** → demo-only `GET /reports/summary`
+   with zero PII, 404 when `DEMO_MODE=false`; officer route arrives at its spec path in
+   Phase 4.
+
+---
+
+## 6. Improvements & suggestions (for discussion)
+
+### Engineering quality
+1. **CI now, not at Phase 6** (high value): a GitHub Actions workflow running `pytest` +
+   `npm run build` + a **bundle-size budget check** on every push costs an hour and
+   prevents regression. *(We can scaffold it at the start of Phase 2.)*
+2. **Commit `package-lock.json`** and consider `pip-tools`/`uv lock` for fully reproducible
+   installs (requirements.txt is already exactly pinned).
+3. Add `.nvmrc` (Node 20.19+) and `.python-version` (3.13) so teammates' toolchains agree.
+4. Structured logging + request IDs on the API before Phase 4 (helps the officer dashboard
+   debugging; cheap to add early).
+5. Vitest unit tests for `sync.ts` state machine (backoff, park, 410-drop) — the trickiest
+   client code and currently only manually verified.
+
+### Product
+6. **Photo retake** (ties to D1): farmers *will* take blurry photos. Recommend a
+   pre-submit "replace photo" (client-side delete + re-add works today; after upload we
+   need a DELETE-photo endpoint limited to pre-submit state).
+7. **Crop names in the local language** (currently codes like `PADDY` shown raw in lists).
+8. Intimation reminder: a passive "72-hour clock" indicator from `damage_observed_at`
+   (guidance only, labelled "Based on device clock") — high farmer value, low cost (Phase 3).
+9. Ask a real farmer/helper to test the 3-language flow **before** Phase 3 is called done;
+   machine Hindi/Odia is flagged everywhere for this reason.
+
+### Security & privacy
+10. Rate limiting (per-IP + per-token) on writes before any public traffic (Phase 4 at the
+    latest; `slowapi` or reverse-proxy level).
+11. Server-side EXIF strip **before** storage (privacy: GPS of a farmer's home) — or store
+    EXIF separately and serve stripped derivatives.
+12. A `PURGE_SECRET`-protected demo purge endpoint + (Phase 6) scheduled job; note the
+    free-tier cron caveat in README. Test the purge's storage cleanup path too.
+13. Subresource integrity / CSP tightening on Vercel once scripts stabilize.
+
+### Accessibility & UX
+14. Run an **axe-core** pass + real screen-reader spot check (labels now fixed; contrast,
+    error-announcements (`aria-live`), and focus management on the review screen remain).
+15. `aria-live` region for sync status changes; larger touch targets for field use
+    (gloved hands, sunlight).
+16. Locale-aware number/date formatting via `Intl` (list timestamps are currently
+    `toLocaleString` with server-UTC values — label them clearly).
+
+### Performance
+17. Icons + precache already optimized (−46%). Next lever: route-level code splitting if
+    the officer dashboard lands in the same bundle (keep the farmer bundle small).
+18. Consider `Blob` storage limits on old Android: cap stored drafts count with a warning.
+
+### Process
+19. Keep the README decision log updated every phase — it is already serving as the
+    interview-prep artifact.
+20. Tag git at each phase boundary ("phase-1-done") so demo deployments can be pinned.
+
+---
+
+## 7. Decisions needed from the team (before Phase 2)
+
+| # | Decision | Options | Recommendation |
+|---|---|---|---|
+| D1 | Photo retake semantics | (a) none — sent photos final · (b) replace before upload · (c) DELETE-photo endpoint pre-submit | **(c)** with clear review-screen warning |
+| D2 | Deploy storage trade-off | (a) demo-grade ephemeral disk until Phase 4 (current) · (b) block deploy until Supabase Storage | **(a)** — deploying early finds integration bugs sooner; banner already warns users |
+| D3 | Photo model cap | spec's `UNIQUE(report_id, kind)` ⇒ **max 3 photos** per report | Confirm with a farmer; if more needed, change to N-per-kind in Phase 2 while the schema is young |
+| D4 | `captured_at` for gallery photos | (a) leave null until EXIF (current) · (b) store selection time labelled "recorded at upload" | **(a)** + label in Phase 5 trust UI |
+| D5 | "33% crop loss → input subsidy" rule text | needs an official Odisha source before release | assign an owner to verify; keep `last_checked` discipline |
+| D6 | Demo purge mechanism | GitHub Actions cron (free, 60-day-inactivity caveat) · Supabase pg_cron · paid Render cron | decide at Phase 6; spike pg_cron first (no moving parts) |
+
+---
+
+## 8. What is left to do — roadmap (phases 2–6)
+
+Effort = senior-engineer days, approximate.
+
+| Phase | Scope (spec sections) | Key items | Effort |
+|---|---|---|---|
+| **2 Reliability** | §4 submit/72h-state, §5 submit+intimation endpoints, §8 outbox hardening | `POST …/submit` with `photo_ids` (409 listing missing ids; repeat = same receipt), `PATCH …/intimation` (+ intimated_at validation), computed 72-hour states (never stored), per-photo resume, test matrix: duplicate/concurrent retry/403/409/lost response/missing photo/410-terminal, freeze UX completion | ~4–5 d |
+| **3 Farmer experience** | §1 locales, §8 offline polish | Native-speaker review of HI/OR, subset Odia+Devanagari woff2 + precache, 72-hour guidance UI + helpline + intimation capture, consent v2 (versioned text), "Delete my data from this device" (+ server-delete offered **first**), Evidence Packet (print CSS, selected language + English, "Not yet received by server" until receipt) | ~5–6 d |
+| **4 Officer + privacy** | §4 tombstone/audit, §5 officer API, §9 privacy | Officer auth (hashed password + short-lived JWT), `GET /reports` paginated + filters + detail + review status, map view (react-leaflet), tombstone delete (null PII **and** `payload_hash`, photo file cleanup + retry list, `REPORT_REDACTED` audit), audit hash chain under row locks (no PII in details), CSV export with injection guards, masked phones, Supabase Storage driver + signed URLs, rate limits + upload caps hardening | ~7–9 d |
+| **5 Trust + flood** | §6, §7 | SHA-256 flow (done ✅) + dHash linear scan + side-by-side matches, time/GPS/cross-photo-distance flags (never auto-reject), EXIF DateTimeOriginal + GPS extraction before compression, capture-source honesty UI, flood layer (Sentinel-1 attempt time-boxed 2–3 h, else synthetic polygons + SAMPLE DATA badge), `ST_SimplifyPreserveTopology` (degrees!), `GiST` on `(geom::geography)` + `EXPLAIN` proof, `flood_signal` at submit (report's **own** event; never count OUTSIDE against a farmer) | ~6–8 d |
+| **6 Demo + CI + polish** | §10, §11 | Demo mode (health pill, simulated offline, injected 503, duplicate-resend demo incl. mutated 409, sync log), Playwright offline→online test, GitHub Actions (pytest/vitest/build/bundle budget), airplane-mode testing on Android + iOS, demo purge job, README finalized with diagram + **measured numbers only** | ~4–5 d |
+
+**Cut order if time runs short:** CSV export → audit chain → dHash → flood layer.
+**Never cut:** offline reliability, idempotency, privacy + consent, the "not an official
+report" warning. **Out of scope forever:** AI damage detection, SMS/WhatsApp, farmer
+accounts, blockchain, direct government integration.
+
+---
+
+## 9. Spec compliance matrix (quick reference)
+
+Legend: ✅ done · 🔶 partial / phase-1 scope · ⏳ planned (phase noted)
+
+| Spec | Requirement | Status |
+|---|---|---|
+| §1 | Not-portal disclaimer in 3 languages | ✅ |
+| §1 | Farmer PWA EN/HI/OR · officer dashboard EN | 🔶 PWA trilingual (unreviewed); officer dashboard ⏳ P4 |
+| §2 | 72h / 14447 / never-say-covered / 33% self-estimate framing | ✅ copy; ⏳ 72h computation P2–3; 🔶 33% needs source |
+| §3 | Full stack as specified | 🔶 all wired except react-leaflet/imagehash (P4/P5), Playwright/Vitest (P6) |
+| §4 | Data model | ✅ events/reports/photos; ⏳ flood_* P5, audit_events P4 |
+| §4 | Guardrails (autogenerate hook, audit no-PII, tombstone, no-resurrection, 72h states, drafts rule) | ✅ hook + 410-terminal client + drafts-not-listed; ⏳ tombstone P4, audit P4, 72h states P2 |
+| §5 | API surface | ✅ events/health/PUT report/PUT photo; ⏳ submit+intimation P2, officer+CSV P4, DELETE P4 |
+| §5 | Guardrails (token, conflict order, payload hash, freeze, photo retries, CSV injection) | ✅ token/conflict/hash/freeze/photo-retries; ⏳ CSV injection P4 |
+| §6 | Trust signals | ✅ sha256 (+422 retry), capture_source recorded; ⏳ dHash/time/GPS/distance/EXIF P5 |
+| §7 | Flood layer | ⏳ P5 (stub with source metadata shipped) |
+| §8 | Offline behaviour | ✅ precache, NetworkOnly, IndexedDB, fallback event, outbox order, sync triggers, locks, backoff, 410-terminal, compression, persist(); ⏳ fonts P3, Evidence Packet P3, full quota/GPS UX P2–3 |
+| §9 | Privacy/security/deploy | 🔶 CORS/token hashing/byte+pixel limits/consent/demo banner; ⏳ JWT P4, storage P4, wipe P3, purge P6, rate limits P4 |
+| §10 | Demo mode | ⏳ P6 (banner + `?demo=1` ✅) |
+| §11 | Phases each end running | ✅ Phase 1 ends running |
+| §12 | Working rules | ✅ followed (incl. this report + rule-8 flags) |
+
+---
+
+## 10. Suggested agenda for the team discussion
+
+1. Verify the app runs for you: README §Commands + §Verification (15 min hands-on).
+2. Walk the bug register (Section 4) — especially BUG-1/BUG-6 (good war stories).
+3. Make decisions **D1–D6** (Section 7).
+4. Agree Phase 2 scope + the two open requirements (submit receipt wording, intimation
+   validation grace).
+5. Assign: native HI/OR reviewer · Odisha relief-guideline source (D5) · device-test owner.
+6. Decide whether CI (Improvement #1) starts with Phase 2 (recommended).
+
+---
+
+## Appendix A — test inventory (backend, 12 tests)
+
+1. `test_health_ok` — health + DB check
+2. `test_events_active_has_seed_and_flood_stub`
+3. `test_report_create_retry_and_conflict` — 201 → 200 → 200 (timezone-equivalent) → 409
+4. `test_report_wrong_token_403`
+5. `test_report_future_damage_time_rejected` — 422
+6. `test_report_unknown_event_rejected` — 422 *(audit regression)*
+7. `test_photo_upload_and_idempotent_retry` — 201 → 200 → 409 (mutated) → 409 (slot)
+8. `test_photo_sha_mismatch_422`
+9. `test_photo_bad_coordinates_422` *(audit regression)*
+10. `test_photo_not_an_image_422`
+11. `test_photo_upload_size_limit_413`
+12. `test_summary_has_no_pii_fields`
+
+## Appendix B — repo map
+
+```
+crop-evidence/
+├── README.md · REPORT.md · Makefile · docker-compose.yml · .gitignore
+├── backend/
+│   ├── requirements.txt · alembic.ini
+│   ├── alembic/{env.py (include_object hook), versions/20261210_0001…}
+│   ├── app/{main,config,db,models,schemas,hashing,storage,constants}.py
+│   ├── app/routers/{health,events,reports}.py
+│   └── tests/{conftest.py,test_thin_slice.py}
+├── frontend/
+│   ├── package.json · vite.config.ts · tsconfig*.json · vercel.json
+│   ├── public/{favicon.svg, icons/*} · design-assets/icon-source.png
+│   └── src/
+│       ├── {main,App,styles}.tsx? · db.ts
+│       ├── lib/{api,crypto,image,sync,events,constants,i18n}.ts(x)
+│       ├── i18n/{en,hi,or}.json   ← hi/or: NEEDS NATIVE SPEAKER REVIEW
+│       ├── data/{districts,fallbackEvent}.ts
+│       └── components/{DemoBanner,Disclaimer,StatusPill,ReportForm,ReviewScreen,ReportList}.tsx
+└── deploy/render.yaml
+```
+
+## Appendix C — measured numbers (2026-12-10)
+
+| Metric | Value |
+|---|---|
+| Main JS | 360.39 kB raw / 113.16 kB gzip |
+| CSS | 12.33 kB raw / 3.38 kB gzip |
+| SW precache | 13 entries / 390.81 KiB (after icon optimization) |
+| Backend tests | 12 / 0.40 s |
+| Photo target | ~300 kB JPEG client-side |
+
+---
+
+# Phase 2 addendum — PostGIS Gate, Sync Reliability, Receipts & CI (2026-12-10)
+
+## Status: BUILT AND VERIFIED (all checks below green)
+
+| Area | Result |
+|---|---|
+| Gate 0 (real PostGIS 3.5 / PG 17.6) | migrations up + `alembic check` clean + downgrade/upgrade round trip; seed row created; 12/12 legacy tests |
+| Backend Phase 2 | 23/23 tests on SQLite **and** real PostGIS (submit, receipts, immutability, intimation, summary, 72h window, concurrency) |
+| Frontend Phase 2 | 17/17 Vitest (fake-indexeddb) + clean build |
+| Budgets | main JS **111.81 kB gzip** (< 150 kB), Workbox precache **417.58 KiB** (< 500 KiB) |
+| CI | `.github/workflows/ci.yml` — backend vs PG service container + SQLite, frontend tests + build + budgets |
+
+## New bugs found & fixed in Phase 2
+
+| # | Sev | Symptom | Root cause | Fix |
+|---|---|---|---|---|
+| BUG-14 | P2 | `alembic check` flagged drift after 0002 | `__table_args__` missing the legacy `review_status`/`deleted_at` indexes | declare all indexes in the model; check now clean |
+| BUG-15 | P0 | every report create **500 on real Postgres** (SQLite passed) | psycopg3 reports `rowcount == -1` for `INSERT … ON CONFLICT DO NOTHING`; branch rolled the session back, discarding the insert | insert → commit → read-back verify (`db.insert_ignore`, documented) |
+| BUG-16 | P1 | repeat submit returned a different receipt; intimation 500 on SQLite | SQLite hands back **naive** datetimes for tz-aware columns → serialised `…Z` vs `…`, and naive/aware `<` raised | `domain.to_utc` normalisation + UTC-aware validators at the schema boundary |
+
+## Design decisions (Phase 2, in addition to D1–D4)
+
+- **Receipts**: `ReceiptOut` is identity-immutable (`report_id`, `submitted_at`, `received_at`, `photo_count`); `window_72h_status` is **recomputed live** per request (PATCH intimation can change it). Datetimes normalised UTC so a lost-response retry returns a byte-identical receipt.
+- **Strict conflict order** on photo writes and submit: exists(404) → token(403) → deleted(410) → body(422) → mutation. Same-sha retry is valid **before and after** submit (200).
+- **Submit set semantics**: `MISSING_PHOTOS` (named ids) vs `PHOTO_SET_MISMATCH` (extra ids) vs `SUBMIT_CONFLICT` (frozen set differs); repeat with the frozen set → 200 identical receipt. No DELETE endpoint anywhere (D1).
+- **72h window** (`domain.compute_72h_status`): UNINSURED_RELIEF→NOT_APPLICABLE; intimated ≤ damage+72h→REPORTED_IN_TIME; else REPORTED_LATE; no intimation: STILL_OPEN→PASSED. Pure function, injected clock, mirrored client-side (`window72h.ts`, labelled "Based on device clock" in the UI).
+- **Summary endpoint**: submitted-only, deleted excluded, zero PII, +`photo_count` +`window_72h_status`; demo-mode guard.
+- **Sync chain** (frontend): create → photos → submit → intimation, per report; 409 MISSING_PHOTOS re-queues missing photos (not parked); 422 `SHA256_MISMATCH` retried ≤3 with bounded backoff (60 s + jitter); other 4xx park with a user-visible error; 410 deletes draft + blobs + ops with a clear message; photo blobs are **never dropped before a submit receipt**; Web Locks + in-memory fallback.
+
+## Tooling incidents (not app bugs)
+
+- npm 10.8.2 arborist crash (`edgesOut`) walking vitest's optional `@vitest/browser-*` peers → `frontend/.npmrc` `legacy-peer-deps=true`.
+- vitest 5 error reporter uses `Map.groupBy` (Node ≥21) → `.nvmrc` bumped **20.19 → 22** (LTS). `engines` unchanged.
+
+## Measured numbers (final)
+
+- Backend: 23 tests, ~1.3 s SQLite / ~2.7 s PostGIS.
+- Frontend: 17 tests (~1 s); main JS 111.81 kB gzip; precache 417.58 KiB (13 files).

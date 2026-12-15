@@ -1,0 +1,33 @@
+# Render Blueprint for the FastAPI backend.
+#
+# Verified free-tier facts (2026-12-10, see README):
+#  * Free web services sleep after 15 min idle, ~1 min cold start,
+#    750 instance-hours/month per workspace, EPHEMERAL filesystem.
+#  * Therefore: DB lives in Supabase, photos use the disk driver only as a
+#    phase-1 demo (they vanish on redeploy/spin-down - see README flags).
+#
+# DATABASE_URL must be the Supabase POOLER URL (IPv4 reachable):
+#   postgresql+psycopg://USER:PASSWORD@aws-XX-XXXX.pooler.supabase.com:5432/postgres
+#   (session mode on port 5432 - Alembic needs session features)
+# Direct connections db.<ref>.supabase.co are IPv6-only on the free plan and
+# cannot be reached from Render.
+services:
+  - type: web
+    name: crop-evidence-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt && alembic upgrade head
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false # set manually to the Supabase pooler URL
+      - key: STORAGE_DIR
+        value: /var/data/storage # ephemeral on free tier - phase 4 moves to Supabase Storage
+      - key: DEMO_MODE
+        value: "true"
+      - key: CORS_ORIGINS
+        sync: false # e.g. ["https://your-app.vercel.app"]
+      - key: PYTHON_VERSION
+        value: 3.13.1

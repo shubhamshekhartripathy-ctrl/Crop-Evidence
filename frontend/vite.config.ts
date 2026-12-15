@@ -1,0 +1,68 @@
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import { VitePWA } from "vite-plugin-pwa";
+
+// Offline-first rules encoded here (spec section 8):
+// * precache the app shell (js/css/html/svg/png/woff2)
+// * NetworkOnly for /api/* and object-storage URLs so private data never
+//   enters Cache Storage
+export default defineConfig({
+  plugins: [
+    react(),
+    tailwindcss(),
+    VitePWA({
+      registerType: "autoUpdate",
+      includeAssets: ["favicon.svg", "icons/*.png"],
+      manifest: {
+        name: "Crop Damage Evidence Companion",
+        short_name: "Crop Evidence",
+        description:
+          "Collect and keep evidence of crop damage offline. Not an official report.",
+        lang: "en",
+        theme_color: "#0f766e",
+        background_color: "#ffffff",
+        display: "standalone",
+        start_url: ".",
+        icons: [
+          { src: "icons/icon-192.png", sizes: "192x192", type: "image/png" },
+          { src: "icons/icon-512.png", sizes: "512x512", type: "image/png" },
+          {
+            src: "icons/icon-maskable-512.png",
+            sizes: "512x512",
+            type: "image/png",
+            purpose: "maskable",
+          },
+        ],
+      },
+      workbox: {
+        globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
+        navigateFallback: "index.html",
+        cleanupOutdatedCaches: true,
+        runtimeCaching: [
+          {
+            // API responses are private: never cache.
+            urlPattern: /\/api\//,
+            handler: "NetworkOnly",
+          },
+          {
+            // Object storage (Supabase signed URLs) - same rule.
+            urlPattern: /^https:\/\/[^/]+\.supabase\.(co|in)\//,
+            handler: "NetworkOnly",
+          },
+        ],
+      },
+    }),
+  ],
+  server: {
+    host: "0.0.0.0",
+    port: 5173,
+    proxy: {
+      // Dev convenience: same-origin /api/* goes to the local FastAPI.
+      "/api": {
+        target: "http://localhost:8000",
+        changeOrigin: true,
+      },
+    },
+  },
+});

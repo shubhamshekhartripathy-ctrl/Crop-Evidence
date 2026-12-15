@@ -1,0 +1,14 @@
+# Phase 1 pins — versions verified against PyPI/npm on 2026-12-10.
+# Phase 5 will add: imagehash==4.3.1 (kept out for now — lean install).
+fastapi==0.162.0
+uvicorn[standard]==0.56.0
+SQLAlchemy==2.0.59        # 2.0.x branch: GeoAlchemy2-compatible; 2.1.10 exists but not needed yet
+alembic==1.20.1
+GeoAlchemy2==0.20.0
+psycopg[binary]==3.3.8
+pydantic==2.14.3
+pydantic-settings==2.16.4
+python-multipart==0.0.34
+Pillow==13.0.0
+pytest==9.2.0
+httpx==0.29.0

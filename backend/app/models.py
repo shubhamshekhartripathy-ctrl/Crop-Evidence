@@ -1,0 +1,182 @@
+"""SQLAlchemy models. Uppercase codes for all category columns.
+
+Design notes
+------------
+* Category enums are stored as VARCHAR + CHECK (``native_enum=False``), not
+  PostgreSQL enum types: readable in psql, easy to ALTER later, portable to
+  SQLite for fast unit tests.
+* ``trust_flags`` is JSONB on Postgres and plain JSON on SQLite via
+  ``JSON().with_variant(...)`` - same idea: prod gets the spec's JSONB.
+* Timezone-aware datetimes everywhere; app always writes UTC.
+* photo.location is stored as two floats (lat/lon) + accuracy meters.
+  The spec says ``location?`` without a type; plain floats keep phase 1
+  portable and are enough for the phase-5 flood check. See README flags.
+"""
+from __future__ import annotations
+
+import enum
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Enum as SAEnum,
+    Float,
+    ForeignKey,
+    Index,
+    String,
+    UniqueConstraint,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from .db import Base
+
+
+# ---------------------------------------------------------------- categories
+
+class Tenure(str, enum.Enum):
+    OWNER = "OWNER"
+    TENANT = "TENANT"
+    SHARECROPPER = "SHARECROPPER"
+
+
+class ClaimType(str, enum.Enum):
+    INSURED_PMFBY = "INSURED_PMFBY"
+    UNINSURED_RELIEF = "UNINSURED_RELIEF"
+
+
+class ReviewStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    REVIEWED = "REVIEWED"
+    NEEDS_FOLLOWUP = "NEEDS_FOLLOWUP"
+
+
+class PhotoKind(str, enum.Enum):
+    WIDE = "WIDE"
+    CLOSEUP = "CLOSEUP"
+    LANDMARK = "LANDMARK"
+
+
+class CaptureSource(str, enum.Enum):
+    CAMERA_BUTTON = "CAMERA_BUTTON"
+    FILE_BUTTON = "FILE_BUTTON"
+    UNKNOWN = "UNKNOWN"
+
+
+class AuditActor(str, enum.Enum):  # used from phase 4 (audit_events)
+    FARMER = "FARMER"
+    OFFICER = "OFFICER"
+    SYSTEM = "SYSTEM"
+
+
+def enum_col(cls, length: int = 32) -> SAEnum:
+    return SAEnum(
+        cls,
+        native_enum=False,
+        length=length,
+        values_callable=lambda e: [m.value for m in e],
+        validate_strings=True,
+    )
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _uuid() -> str:
+    return str(uuid4())
+
+
+# -------------------------------------------------------------------- tables
+
+class Event(Base):
+    __tablename__ = "events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(200))
+    region: Mapped[str] = mapped_column(String(120))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Report(Base):
+    __tablename__ = "reports"
+    # Indexes must be declared here AND in the migration - alembic check
+    # enforces the parity (Gate 0 found this drift the hard way).
+    __table_args__ = (
+        Index("ix_reports_review_status", "review_status"),
+        Index("ix_reports_deleted_at", "deleted_at"),
+        Index("ix_reports_submitted_at", "submitted_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)  # client UUID
+    upload_token_hash: Mapped[str] = mapped_column(String(64))
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    is_seed: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    event_id: Mapped[str] = mapped_column(ForeignKey("events.id"))
+
+    farmer_name: Mapped[str] = mapped_column(String(120))
+    phone: Mapped[str] = mapped_column(String(20))
+    district: Mapped[str] = mapped_column(String(32))
+    village: Mapped[str] = mapped_column(String(120))
+    survey_number: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    tenure: Mapped[str] = mapped_column(enum_col(Tenure))
+    crop_type: Mapped[str] = mapped_column(String(32))
+    claim_type: Mapped[str] = mapped_column(enum_col(ClaimType))
+    insurance_application_no: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    damage_observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    damaged_area_acres: Mapped[float] = mapped_column(Float)
+    estimated_loss_pct: Mapped[float] = mapped_column(Float)
+    filed_by_helper: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    # Intimation fields are NOT part of the creation payload (PATCH later).
+    intimated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    docket_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    submitted_locale: Mapped[str] = mapped_column(String(8))
+    consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    consent_version: Mapped[str] = mapped_column(String(32))
+
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    flood_signal: Mapped[str | None] = mapped_column(String(24), nullable=True)  # null until submit
+    review_status: Mapped[str] = mapped_column(enum_col(ReviewStatus), default=ReviewStatus.PENDING.value)
+
+
+class Photo(Base):
+    __tablename__ = "photos"
+    __table_args__ = (
+        UniqueConstraint("report_id", "kind", name="uq_photos_report_kind"),
+        Index("ix_photos_report_id", "report_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)  # client UUID
+    report_id: Mapped[str] = mapped_column(ForeignKey("reports.id"))
+    kind: Mapped[str] = mapped_column(enum_col(PhotoKind))
+    storage_key: Mapped[str] = mapped_column(String(255))
+
+    location_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    location_lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    gps_accuracy_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    capture_source: Mapped[str] = mapped_column(
+        enum_col(CaptureSource), default=CaptureSource.UNKNOWN.value
+    )
+    client_exif_captured_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    client_sha256: Mapped[str] = mapped_column(String(64))
+    server_sha256: Mapped[str] = mapped_column(String(64))
+    phash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # phase 5
+
+    trust_flags: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), default=dict
+    )
