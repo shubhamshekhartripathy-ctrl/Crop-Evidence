@@ -4,54 +4,87 @@ import Disclaimer from "./components/Disclaimer";
 import ReportForm from "./components/ReportForm";
 import ReportList from "./components/ReportList";
 import StatusPill from "./components/StatusPill";
+import WipePanel from "./components/WipePanel";
+import EvidencePacket from "./components/EvidencePacket";
 import { requestPersistentStorage } from "./db";
+import { parsePath, onNavigate, type Route } from "./lib/router";
 import { LOCALE_LABELS, useI18n, type Locale } from "./lib/i18n";
 
 export default function App() {
   const { t, locale, setLocale } = useI18n();
-  const [tab, setTab] = useState<"form" | "list">("form");
+  const [tab, setTab] = useState<"form" | "list" | "data">("form");
+  // One source of truth: location.pathname, re-derived on popstate AND on
+  // our own navigate() events (pushState does not fire popstate).
+  const [route, setRoute] = useState<Route>(() =>
+    typeof window === "undefined" ? { name: "home" } : parsePath(window.location.pathname),
+  );
 
   useEffect(() => {
     void requestPersistentStorage();
+    return onNavigate(() => setRoute(parsePath(window.location.pathname)));
   }, []);
+
+  const languageSelect = (
+    <select
+      aria-label="Language"
+      className="min-h-11 rounded-md border border-gray-300 px-2 py-1 text-sm"
+      value={locale}
+      onChange={(e) => setLocale(e.target.value as Locale)}
+    >
+      {(Object.keys(LOCALE_LABELS) as Locale[]).map((l) => (
+        <option key={l} value={l}>
+          {LOCALE_LABELS[l]}
+        </option>
+      ))}
+    </select>
+  );
+
+  // Packet route: minimal chrome (print hides the header) so the printed
+  // page contains the packet only.
+  if (route.name === "packet") {
+    return (
+      <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-white">
+        <header className="flex items-center justify-between gap-2 border-b border-gray-200 px-4 py-3">
+          <h1 className="text-lg font-bold leading-tight text-teal-900">{t("app.title")}</h1>
+          {languageSelect}
+        </header>
+        <main className="flex-1">
+          <EvidencePacket reportId={route.id} />
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-white">
       <DemoBanner />
       <header className="flex items-center justify-between gap-2 border-b border-gray-200 px-4 py-3">
         <h1 className="text-lg font-bold leading-tight text-teal-900">{t("app.title")}</h1>
-        <select
-          aria-label="Language"
-          className="rounded-md border border-gray-300 px-2 py-1 text-sm"
-          value={locale}
-          onChange={(e) => setLocale(e.target.value as Locale)}
-        >
-          {(Object.keys(LOCALE_LABELS) as Locale[]).map((l) => (
-            <option key={l} value={l}>
-              {LOCALE_LABELS[l]}
-            </option>
-          ))}
-        </select>
+        {languageSelect}
       </header>
 
-      <div className="flex gap-2 px-4 pt-3">
-        {(["form", "list"] as const).map((tabId) => (
+      <div className="flex gap-2 overflow-x-auto px-4 pt-3">
+        {(["form", "list", "data"] as const).map((tabId) => (
           <button
             key={tabId}
             type="button"
             onClick={() => setTab(tabId)}
-            className={`rounded-full px-4 py-1.5 text-sm font-semibold ${
+            className={`min-h-11 whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-semibold ${
               tab === tabId ? "bg-teal-700 text-white" : "bg-gray-100 text-gray-700"
             }`}
           >
-            {tabId === "form" ? t("nav.form") : t("nav.list")}
+            {tabId === "form"
+              ? t("nav.form")
+              : tabId === "list"
+                ? t("nav.list")
+                : t("nav.data")}
           </button>
         ))}
       </div>
 
       <main className="flex-1 space-y-6 px-4 py-4">
-        <Disclaimer />
-        {tab === "form" ? <ReportForm /> : <ReportList />}
+        {tab === "form" && <Disclaimer />}
+        {tab === "form" ? <ReportForm /> : tab === "list" ? <ReportList /> : <WipePanel />}
       </main>
 
       <footer className="sticky bottom-0 border-t border-gray-200 bg-white px-4 py-2">

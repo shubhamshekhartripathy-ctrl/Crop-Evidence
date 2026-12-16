@@ -356,3 +356,78 @@ crop-evidence/
 
 - Backend: 23 tests, ~1.3 s SQLite / ~2.7 s PostGIS.
 - Frontend: 17 tests (~1 s); main JS 111.81 kB gzip; precache 417.58 KiB (13 files).
+
+---
+
+# Phase 3 addendum — i18n, 72-hour Guidance, Consent v2, Device Wipe, Evidence Packet (2026-12-16)
+
+## Cumulative status (Phases 1–3, all green)
+
+Phase 2 (full detail above) delivered Gate 0 on real PostGIS, 23/23 backend tests on
+both dialects, sync reliability (per-photo resume, Web Locks, backoff matrix,
+403/409/410 tests, 3-photo freeze at Confirm & Send, intimation recorder) and CI.
+Two production bugs found there remain the most important reliability fixes:
+
+- **BUG-15** — psycopg3 reports `rowcount == -1` for `INSERT … ON CONFLICT DO NOTHING`;
+  the branch rolled the session back and discarded the commit, so every report create
+  500'd on real Postgres while SQLite passed. Fixed: insert → commit → read-back verify
+  (`db.insert_ignore`).
+- **BUG-16** — SQLite hands back naive datetimes for tz-aware columns → receipts
+  serialised `…Z` vs `…` (breaking byte-identical retries) and naive/aware comparisons
+  500'd. Fixed: `domain.to_utc` normalisation at the schema boundary.
+
+Phase 3 adds the farmer-facing layer on top of that foundation.
+
+## Phase 3 deliverables
+
+| Area | Delivered |
+|---|---|
+| i18n | `en` / `hi` / `or` catalogs — **183 keys each, parity verified** — locale provider + switcher; every district/crop/claim/tenure/photo-kind/72h status renders through `lib/labels.ts` (`catalog.test.ts` fails on key drift or raw enum codes); hi/or carry in-catalog `__meta__.status = NEEDS NATIVE SPEAKER REVIEW`, `last_checked: 2026-12-16` |
+| D5 policy copy | All three catalogs carry the verified sources: PIB PRID 2191224 (Kharif 2026 paddy inundation restored as localised-calamity cover; 72h intimation via Crop Insurance App / portal / helpline 14447 / insurer / bank), SRC guideline `srcodisha.nic.in/guideline/3654.pdf` (33% threshold, joint field survey), farmer-entered % = self-report only; never promises coverage, no rupee-per-hectare |
+| 72-hour guidance | `GuidancePanel` — all five window states, tap-to-call `tel:14447`, official-source `<details>`, "Based on device clock" label whenever no server receipt exists |
+| Consent v2 | Scrollable full notice + checkbox gate before the Review Screen can open; `CONSENT_VERSION = "2026-12-16.2"` + `consent_at` recorded in the immutable creation payload |
+| Evidence Packet | `/packet/:id` route — zero router dependencies (`location.pathname` + `popstate`; push helper updates React state directly since `pushState` fires no event); honest **"Not yet received by server"** banner with local summary + photo SHA-256s until a receipt exists, else receipt fields (`report_id`, `submitted_at` labelled server-UTC, `received_at`, `window_72h_status`), intimation docket, per-photo kind/source/SHA-256/thumbnail; bilingual labels (locale + English gloss) and chrome-hiding `@media print` |
+| Device wipe | `wipeLocalData()` clears the 4 Dexie tables + `localStorage` + non-app-shell caches; Workbox precache preserved by **prefix** (`startsWith("workbox-precache")`); confirmation modal with live `detectUnsynced()` counts; copy states the honest post-wipe truth — server reports stay on the server for review, but with no login accounts the phone's report IDs/upload tokens are erased, so **wiped reports cannot be re-downloaded to this device**; print/save the Evidence Packet first |
+| A11y / field UX | StatusPill `role="status"` + `aria-live="polite"` (Queued / Syncing / Synced / Action needed); focus moved into ReviewScreen and EvidencePacket headings (`tabIndex={-1}`); `:focus-visible` rings; ≥44 px primary controls |
+| Fonts | `scripts/subset-fonts.sh` → 4 subset `woff2` (Noto Sans Devanagari + Noto Sans Oriya × 400/700, 173 codepoints each, pyftsubset `--layout-features='*' --flavor=woff2`): catalog glyphs ∪ ASCII ∪ punctuation ∪ danda U+0964/0965 ∪ ZWJ/ZWNJ ∪ Devanagari digits ∪ Odia digits ∪ ₹ U+20B9 (native digits can be emitted offline by `Intl.NumberFormat('hi-IN'/'or-IN')`); per-script `unicode-range` + `font-display: swap` |
+
+## Verification (2026-12-16, exact commands in §3-style)
+
+| Check | Result |
+|---|---|
+| Backend pytest, SQLite (`TEST_DATABASE_URL` unset) | **23/23** |
+| Backend pytest, real PostGIS (`DATABASE_URL` :5433, `TEST_DATABASE_URL` set) | **23/23** |
+| Frontend Vitest (`npm test`) | **40/40** — 17 pre-existing + 23 new (GuidancePanel 9, EvidencePacket 3, wipe 4, catalog 7) |
+| `tsc --noEmit` + `npm run build` | clean |
+| `node scripts/check-budgets.mjs` | **BUDGET OK** — main JS **119.49 kB gzip** (≤150), precache **614.26 KiB** |
+
+## Phase 3 budget decision (D7)
+
+Measured precache with the 4 subset fonts: **417.58 KiB → 614.26 KiB** (13 → 17 files;
++196.68 KiB ≈ 153 KiB fonts + ~44 KiB catalogs/new components) — over the old 500 KiB
+cap, so `check-budgets.mjs` was raised **500 → 650 KiB** (~36 KiB headroom). Main JS
+budget unchanged (150 kB gzip; 119.49 measured). Documented in DECISIONS_AND_HISTORY.md (D7) and README.
+
+## Notes
+
+- `frontend/vitest.config.ts` include widened `src/**/*.test.ts` →
+  `src/**/*.test.{ts,tsx}` so the two component tests are collected; they opt into
+  jsdom per-file via `// @vitest-environment jsdom` (node tests stay fast).
+  This is the one config change — flagged here per instructions.
+- Local runs used Node **22.24.0** (jsdom 31 requires ≥22.22.2; undici 8 needs
+  `createZstdDecompress`); `.nvmrc` "22" resolves to the same line on CI.
+- `backend/`, `vite.config.ts`, `db.ts`, `sync.ts`, `window72h.ts`, `api.ts` untouched.
+
+## Post-confirmation fix (2026-12-16, before interview questions)
+
+- **Wipe copy corrected in all 3 catalogs** (`wipe.server_note`): the old text (and this
+  report) implied server reports would come back after a wipe. Truth: the app has no
+  login accounts, and wiping erases the phone's report UUIDs + upload tokens, so synced
+  reports **cannot be re-downloaded to this device** — they stay safely on the server for
+  review, and the copy now recommends printing/saving each Evidence Packet first.
+  hi/or remain `NEEDS NATIVE SPEAKER REVIEW` (183/183 parity re-verified).
+- **ci.yml confirmed on Node 22** (`node-version-file: .nvmrc` → `22`, satisfies jsdom 31
+  ≥22.22.2); stale budget step label updated 500 → 650 KiB.
+- Re-run: `npm test` **40/40**, build + `check-budgets.mjs` → **BUDGET OK**
+  (main JS **119.81 kB gzip** ≤150, precache **615.49 KiB** ≤650 — +1.2 KiB from the
+  longer copy). `delta-phase3.zip` refreshed (35 files, now incl. ci.yml).

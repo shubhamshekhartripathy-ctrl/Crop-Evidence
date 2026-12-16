@@ -56,6 +56,7 @@ vs officer-only GET (→ demo-only `/summary` with zero PII).
 | **Node 22 (`.nvmrc`)** | Stay on 20.19 | vitest 5's error reporter uses `Map.groupBy` (Node ≥21); Node 22 is LTS. `engines` still ">=20.19.0". |
 | **Root-less Postgres via micromamba (conda-forge PG 17.6 + PostGIS 3.5)** | Docker (no Docker in sandbox), apt (no root) | Working path that proved Gate 0 against a real database. CI uses the `postgis/postgis:16-3.4` container instead (GitHub runners have Docker). |
 | **DATABASE_URL env var wins in alembic/env.py; TEST_DATABASE_URL switches test backend** | Hard-coded URLs | Same code runs in sandbox (port 5433, trust auth), CI (service container), and prod (Supabase pooler). |
+| **D7 — precache budget 500 → 650 KiB** (`scripts/check-budgets.mjs`) | Keep the 500 KiB cap and drop the subset fonts | Phase 3 adds 4 subset woff2 files (~157 KB raw ≈ 153 KiB) plus the i18n catalogs and new components: measured precache **417.58 → 614.26 KiB** (13 → 17 files, +196.68 KiB). 650 KiB keeps ~36 KiB headroom; the 150 kB gzip JS budget is untouched (119.49 kB measured). Fonts stay because native-script text offline is the whole point of Phase 3 (missing digits/`₹` render as tofu otherwise). |
 
 ## 3. Known technical trade-offs (accepted consciously)
 
@@ -82,6 +83,6 @@ vs officer-only GET (→ demo-only `/summary` with zero PII).
 | — | Geo modelling: keep float lat/lon or move to `geography(Point,4326)` | Phase 5 | Depends on flood-layer needs. |
 | — | Sentinel-1 flood data feasibility (time-boxed 2–3 h spike) vs synthetic SAMPLE DATA | Phase 5 | Synthetic is the committed fallback. |
 | — | `imagehash==4.3.1` pin verification | Phase 5 | Version not yet confirmed against PyPI at handover (requirements.txt notes this explicitly). |
-| — | Native speaker review of ALL HI/OR strings | Phase 3 | Standing user rule; strings currently machine-translated. |
-| — | Consent v2 exact text | Phase 3 | Needs legal/domain input. |
+| — | Native speaker review of ALL HI/OR strings | before release | Standing user rule; Phase 3 shipped 183 keys/locales with `__meta__.status = NEEDS NATIVE SPEAKER REVIEW` + `last_checked: 2026-12-16` in each catalog. |
+| — | Consent v2 exact text | before release | Phase 3 shipped the scrollable notice + checkbox gate + version `2026-12-16.2`; the legal/domain wording itself still needs review. |
 | — | Whether the interviewer/user wants `git init` | immediate | No repo exists at all (see IMPLEMENTATION_STATUS §6). |

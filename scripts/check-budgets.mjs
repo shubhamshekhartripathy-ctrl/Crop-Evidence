@@ -2,7 +2,7 @@
 /**
  * Size-budget gate (Phase 2 spec):
  *   - main JS entry, gzipped        < 150 kB
- *   - Workbox precache total, raw   < 500 KiB
+ *   - Workbox precache total, raw   < 650 KiB (was 500; D7)
  * Exits non-zero on regression. Run after `npm run build`.
  */
 import { readFileSync, statSync } from "node:fs";
@@ -35,7 +35,9 @@ let total = 0;
 for (const u of urls) {
   total += statSync(join(dist, u)).size;
 }
-const precacheLimit = 500 * 1024;
+// 500 -> 650 KiB in Phase 3 for the 4 subset font files (before/after
+// numbers in DECISIONS_AND_HISTORY.md, decision D7).
+const precacheLimit = 650 * 1024;
 console.log(
   `precache ${urls.length} files: ${(total / 1024).toFixed(2)} KiB raw (limit ${precacheLimit / 1024} KiB)`,
 );

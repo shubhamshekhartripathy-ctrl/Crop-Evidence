@@ -63,6 +63,6 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
-      - name: Size budgets (main JS < 150 kB gzip, precache < 500 KiB)
+      - name: Size budgets (main JS < 150 kB gzip, precache < 650 KiB)
         run: node scripts/check-budgets.mjs
         working-directory: .

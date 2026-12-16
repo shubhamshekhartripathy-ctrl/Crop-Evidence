@@ -257,7 +257,7 @@ export default function ReportForm() {
         <select id="f-district" className={input} value={f.district} onChange={(e) => set("district", e.target.value)}>
           <option value="">—</option>
           {ODISHA_DISTRICTS.map((d) => (
-            <option key={d.code} value={d.code}>{d.label}</option>
+            <option key={d.code} value={d.code}>{t(`district.${d.code}`)}</option>
           ))}
         </select>
       </div>
@@ -280,7 +280,7 @@ export default function ReportForm() {
       <div>
         <label className={label} htmlFor="f-crop">{t("form.crop_type")} *</label>
         <select id="f-crop" className={input} value={f.crop} onChange={(e) => set("crop", e.target.value)}>
-          {CROP_TYPES.map((c) => (<option key={c} value={c}>{c}</option>))}
+          {CROP_TYPES.map((c) => (<option key={c} value={c}>{t(`crop.${c}`)}</option>))}
         </select>
       </div>
       <div>
@@ -332,10 +332,27 @@ export default function ReportForm() {
         ))}
       </div>
 
-      <label className="flex items-start gap-2 text-sm">
-        <input type="checkbox" checked={f.consent} onChange={(e) => set("consent", e.target.checked)} className="mt-1" />
-        <span>{t("consent.text")}</span>
-      </label>
+      {/* Consent v2: scrollable full notice, version recorded in the
+          immutable creation payload (consent_at + consent_version). */}
+      <div className="rounded-md border border-teal-700 bg-teal-50 p-3">
+        <p className="text-sm font-semibold text-teal-950">{t("consent.version")}</p>
+        <p className="mt-1 text-xs text-teal-900">{t("consent.scroll_hint")}</p>
+        <div
+          className="mt-2 max-h-40 overflow-y-auto rounded-md border border-gray-300 bg-white p-2 text-sm leading-relaxed text-gray-800"
+          data-testid="consent-notice"
+        >
+          {t("consent.text")}
+        </div>
+        <label className="mt-2 flex min-h-11 items-start gap-2 text-sm font-medium">
+          <input
+            type="checkbox"
+            checked={f.consent}
+            onChange={(e) => set("consent", e.target.checked)}
+            className="mt-1"
+          />
+          <span>{t("consent.agree")}</span>
+        </label>
+      </div>
 
       {message && <p className="rounded-md bg-amber-100 px-3 py-2 text-sm text-amber-900">{message}</p>}
 

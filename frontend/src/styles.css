@@ -1,11 +1,45 @@
 @import "tailwindcss";
 
 /*
-  Font strategy (phase 3 ships subset .woff2 for Odia + Devanagari and
-  precaches them; see spec section 8). Until then the stack prefers locally
-  installed Noto fonts and degrades to system fonts.
-  All Hindi/Odia UI strings: NEEDS NATIVE SPEAKER REVIEW.
+  Phase 3 fonts: subsetted Noto Sans Devanagari / Noto Sans Oriya (Regular +
+  Bold) shipped under public/fonts and precached by Workbox (glob already
+  includes woff2). unicode-range activates the right script face per glyph;
+  Latin falls through to the system stack. All Hindi/Odia UI strings:
+  NEEDS NATIVE SPEAKER REVIEW.
 */
+@font-face {
+  font-family: "Noto Sans Devanagari";
+  src: url("/fonts/NotoSansDevanagari-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0900-097F, U+200C-200D, U+0964-0965, U+20B9;
+}
+@font-face {
+  font-family: "Noto Sans Devanagari";
+  src: url("/fonts/NotoSansDevanagari-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0900-097F, U+200C-200D, U+0964-0965, U+20B9;
+}
+@font-face {
+  font-family: "Noto Sans Oriya";
+  src: url("/fonts/NotoSansOriya-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0B00-0B7F, U+200C-200D, U+0964-0965, U+20B9;
+}
+@font-face {
+  font-family: "Noto Sans Oriya";
+  src: url("/fonts/NotoSansOriya-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0B00-0B7F, U+200C-200D, U+0964-0965, U+20B9;
+}
+
 :root {
   font-family:
     "Noto Sans Oriya",
@@ -22,11 +56,56 @@ body {
   background: #f3f4f6;
 }
 
-/* Evidence Packet print CSS lands in phase 3. */
+/* Field UX: outdoor tap targets >= 44px on primary controls
+   (checkbox/radio keep their natural size — a 44px-tall narrow box renders
+   as an ugly tall rectangle; their label row provides the tap area). */
+button,
+input:not([type="checkbox"]):not([type="radio"]),
+select,
+textarea {
+  min-height: 44px;
+}
+
+/* Keyboard focus ring (WCAG 2.4.7). */
+:focus-visible {
+  outline: 2px solid #0f766e;
+  outline-offset: 2px;
+}
+
+/* Screen-reader-only helper (live regions, glosses). */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/*
+  Evidence Packet print: hide app chrome (header/footer/nav/buttons already
+  covered), keep bilingual glosses readable, avoid splitting photo rows.
+*/
 @media print {
+  header,
   footer,
   nav,
   button {
     display: none !important;
+  }
+  body {
+    background: #fff;
+  }
+  .bi-en {
+    color: #374151 !important;
+  }
+  .photo-row {
+    break-inside: avoid;
+  }
+  a[href^="tel:"] {
+    display: none;
   }
 }

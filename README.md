@@ -31,7 +31,7 @@ native speaker before release.
 |---|---|---|
 | 1 | Thin slice: monorepo, Docker PostGIS, Alembic, one form + one photo saved offline, synced and listed; demo banner + upload limit from day one | **DONE (this tag)** |
 | 2 | Reliability: submit + receipts, per-photo resume, Web Locks, backoff matrix, 403/409/410 tests, 3-photo freeze at Confirm & Send, intimation recorder, real-PostGIS CI | **DONE (this tag)** |
-| 3 | Farmer experience: full i18n, 72-hour guidance UI, helpline + intimation, consent v2, device wipe, Evidence Packet, subset fonts | TODO |
+| 3 | Farmer experience: full i18n (en/hi/or, 183 keys), 72-hour guidance UI, helpline + intimation, consent v2, device wipe, Evidence Packet, subset fonts | **DONE (this tag)** |
 | 4 | Officer dashboard + privacy: JWT, filters, map, review, tombstone delete, audit chain, CSV, Supabase Storage, demo purge | TODO |
 | 5 | Trust signals + flood layer (Sentinel-1 or synthetic SAMPLE DATA) | TODO |
 | 6 | Demo mode, Playwright offline→online, CI, airplane-mode test, this README finished with measured numbers only | TODO |
@@ -42,7 +42,7 @@ report" warning.
 
 ---
 
-## Tests & CI (Phase 2)
+## Tests & CI (Phase 2–3)
 
 Both backends are tested continuously — SQLite for speed, **real PostGIS** for truth:
 
@@ -57,9 +57,12 @@ export TEST_DATABASE_URL="$DATABASE_URL"
 .venv/bin/python -m pytest -q                        # same 23 tests
 
 # Frontend
-cd frontend && npm test                              # Vitest + fake-indexeddb, 17 tests
+cd frontend && npm test                              # Vitest + fake-indexeddb, 40 tests
 npm run build
-node ../scripts/check-budgets.mjs                     # main JS < 150 kB gzip, precache < 500 KiB
+node ../scripts/check-budgets.mjs                     # main JS < 150 kB gzip, precache < 650 KiB
+
+# Rebuild the 4 subset font files (needs fonttools + brotli, network)
+bash scripts/subset-fonts.sh                          # -> frontend/public/fonts/*.woff2
 ```
 
 `.github/workflows/ci.yml` runs all of the above on every push/PR against a
@@ -68,7 +71,9 @@ node ../scripts/check-budgets.mjs                     # main JS < 150 kB gzip, p
 
 Tooling notes: frontend installs use `legacy-peer-deps` (`frontend/.npmrc`) because
 npm 10's arborist crashes walking vitest's optional browser peers; Node 22 (`.nvmrc`)
-because vitest 5's error reporter uses `Map.groupBy`.
+because vitest 5's error reporter uses `Map.groupBy` (component tests need ≥22.22 for
+jsdom 31 / undici 8). Precache budget moved 500 → 650 KiB in Phase 3 for the subset
+fonts — measured 417.58 → 614.26 KiB, decision D7 in `DECISIONS_AND_HISTORY.md`.
 
 ---
 

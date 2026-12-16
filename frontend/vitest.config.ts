@@ -7,6 +7,8 @@ export default defineConfig({
   test: {
     environment: "node",
     setupFiles: ["./vitest.setup.ts"],
-    include: ["src/**/*.test.ts"],
+    // .test.tsx = component tests; they opt into jsdom per-file via the
+    // `// @vitest-environment jsdom` docblock so node tests stay fast.
+    include: ["src/**/*.test.{ts,tsx}"],
   },
 });

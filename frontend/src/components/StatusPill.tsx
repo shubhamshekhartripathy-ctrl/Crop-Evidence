@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
 import { onSyncState, clearNotice, type SyncState } from "../lib/sync";
+import { db } from "../db";
 import { useI18n } from "../lib/i18n";
 
+/**
+ * Sync status pill — also the screen-reader live region (WCAG 4.1.2):
+ * aria-live="polite" + role="status" announce Queued / Syncing / Synced /
+ * Action needed whenever the outbox state changes.
+ */
 export default function StatusPill() {
   const { t } = useI18n();
   const [state, setState] = useState<SyncState>({ phase: "idle", pending: 0 });
@@ -13,27 +19,32 @@ export default function StatusPill() {
 
   async function dbCount() {
     // pull current state once on mount
-    const { db } = await import("../db");
     const pending = await db.outbox.where("done").equals(0).count();
     setState((s) => ({ ...s, pending }));
   }
 
-  const label =
-    state.pending === 0
-      ? t("sync.synced")
-      : state.phase === "running"
-        ? t("sync.running")
-        : t("sync.pending");
-  const color =
-    state.pending === 0
+  const needsAttention = state.phase === "error" || state.notice !== undefined;
+  const label = needsAttention
+    ? t("sync.action_needed")
+    : state.phase === "running"
+      ? t("sync.syncing")
+      : state.pending === 0
+        ? t("sync.synced")
+        : t("sync.queued");
+  const color = needsAttention
+    ? "bg-rose-600"
+    : state.pending === 0
       ? "bg-green-600"
-      : state.phase === "error"
-        ? "bg-rose-600"
-        : "bg-amber-500";
+      : "bg-amber-500";
 
   return (
     <div>
-      <div className={`${color} inline-flex items-center gap-2 rounded-full px-3 py-1 text-sm font-semibold text-white`}>
+      <div
+        role="status"
+        aria-live="polite"
+        className={`${color} inline-flex items-center gap-2 rounded-full px-3 py-1 text-sm font-semibold text-white`}
+        data-testid="sync-status"
+      >
         <span aria-hidden>{state.phase === "running" ? "⟳" : "●"}</span>
         <span>
           {label}
@@ -50,7 +61,7 @@ export default function StatusPill() {
           <button
             type="button"
             onClick={clearNotice}
-            className="ml-2 font-semibold underline"
+            className="ml-2 min-h-11 font-semibold underline"
           >
             {t("common.ok")}
           </button>
