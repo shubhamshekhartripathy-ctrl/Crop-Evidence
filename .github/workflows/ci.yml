@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    name: Backend (SQLite + real PostGIS)
+    runs-on: ubuntu-latest
+    services:
+      postgis:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: crop
+          POSTGRES_PASSWORD: crop
+          POSTGRES_DB: crop_evidence
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U crop -d crop_evidence"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://crop:crop@localhost:5432/crop_evidence
+      TEST_DATABASE_URL: postgresql+psycopg://crop:crop@localhost:5432/crop_evidence
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Migrations + drift check on real PostGIS
+        run: |
+          alembic upgrade head
+          alembic check
+      - name: Pytest vs real PostGIS
+        run: python -m pytest -q
+      - name: Pytest vs SQLite
+        run: python -m pytest -q
+        env:
+          TEST_DATABASE_URL: ""
+
+  frontend:
+    name: Frontend (Vitest + build budgets)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Unit tests (Vitest + fake-indexeddb)
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Size budgets (main JS < 150 kB gzip, precache < 500 KiB)
+        run: node scripts/check-budgets.mjs
+        working-directory: .

@@ -7,6 +7,7 @@ __pycache__/
 # Node
 frontend/node_modules/
 frontend/dist/
+frontend/tsconfig.tsbuildinfo
 
 # Local data (dev photo storage)
 backend/var/
