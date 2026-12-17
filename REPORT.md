@@ -431,3 +431,103 @@ budget unchanged (150 kB gzip; 119.49 measured). Documented in DECISIONS_AND_HIS
 - Re-run: `npm test` **40/40**, build + `check-budgets.mjs` → **BUDGET OK**
   (main JS **119.81 kB gzip** ≤150, precache **615.49 KiB** ≤650 — +1.2 KiB from the
   longer copy). `delta-phase3.zip` refreshed (35 files, now incl. ci.yml).
+
+---
+
+# Phase 4 addendum — Officer Console, Privacy, Tombstone & Audit Chain (4A + 4B)
+
+**Date:** 2026-12-17 · **Status:** 4A BUILT, VERIFIED **and user-confirmed** (incl. a
+4-item post-review fix round). 4B BUILT AND VERIFIED — awaiting user confirmation.
+**Deliverables:** `delta-phase4a.zip` (29 files / 54,678 B, vs `origin/main` 9ea44bf) +
+`delta-phase4b.zip` (Phase-4B-only files, vs the local 4A commit `d4d4ef3`), each with a
+build report + apply manifest in the workspace.
+
+## What Phase 4 delivered
+
+### 4A — reads, auth, audit foundation
+- **Auth:** `POST /auth/login` (OFFICER, bcrypt env creds, dummy-bcrypt timing
+  equaliser) + `POST /auth/demo-login` (DEMO_OFFICER, **404 when DEMO_MODE off**);
+  PyJWT HS256, 60-min `{sub,role,iat,exp}`; zero frontend secrets.
+- **`GET /reports`** — pagination + district/crop/claim/status filters +
+  `include_incomplete` toggle; default = submitted-only, tombstones always excluded;
+  masked phones (server-side), computed `window_72h_status` from **current UTC**;
+  `map_lat/map_lon` per row (photo GPS).
+- **`GET /reports/{id}`** — full record with role-based masking (OFFICER detail
+  unmasked; DEMO non-seed masks name/phone + insurance/docket; seed rows full),
+  signed photo URLs (local HMAC `?exp=&sig=` 300 s, or Supabase `expiresIn` sign —
+  **never a public URL**, missing `signedURL` → `StorageError` → 502).
+- **`PATCH /reports/{id}/status`** + audit hooks on create/submit/intimation/status.
+- **Audit hash chain** (`audit_events`): `seq` under parent-row `FOR UPDATE` lock,
+  `UNIQUE(report_id, seq)`, GENESIS first, SHA-256 links, `verify_audit_chain`
+  replaying `ORDER BY seq ASC`, **zero PII in details** (grep-tested).
+- **Rate limiting** (sliding window; auth 10/min, writes 120/min; off in tests) +
+  **`X-Request-ID`** echo on every response; migration `0003` (audit + cleanup queue).
+- **Frontend `/officer`**: lazy route (exact path), login gate, English-only
+  dashboard (filters, pagination, 72h column, EN/HI/OR locale badges), detail with
+  signed thumbnails + status control; officer + leaflet chunks **out of the farmer
+  bundle and the precache** (`globIgnores`).
+
+### 4B — writes, export, timeline, map (this checkpoint)
+- **`DELETE /api/v1/reports/{id}`** (tombstone): farmer `X-Upload-Token` **or** OFFICER
+  JWT — a present-but-invalid `Authorization` answers **401 with NO fallback** to the
+  upload token; DEMO → 403; unknown → 404; repeat → 410; no credentials → 403.
+  One transaction under the row lock: `deleted_at=utcnow()`, null `farmer_name/phone/
+  village/survey_number/insurance_application_no/docket_number/payload_hash`
+  (**`upload_token_hash` survives** so farmer retries authenticate → 410), photo rows
+  deleted, `REPORT_REDACTED` appended, commit. Storage files deleted **after** commit;
+  failures → `storage_cleanup_queue` + **explicit `db.commit()`**; `retry_storage_cleanup`
+  unit-tested (cron consumer = Phase 6). Migration **`0004`** drops NOT NULL on the four
+  columns the plan wrongly assumed nullable (verified on PG: those 4 = NULLable,
+  `upload_token_hash` still NOT NULL).
+- **Anti-resurrection verified for every write:** PUT report / PUT photo / submit /
+  PATCH intimation / PATCH status / repeat DELETE → **410 after auth** (invalid auth
+  still 401/403); detail → 410; list excludes tombstones even with
+  `include_incomplete=true`.
+- **`GET /reports/export.csv`** — registered **above** `{id}` (UUID would otherwise
+  swallow it as 422), OFFICER-only (demo 403, bad JWT 401), same filters as the list,
+  full PII, and every cell passes the pre-quoting sanitizer (leading `= + - @ TAB CR`,
+  incl. after whitespace → `'` prefix) **before** `csv.writer`.
+- **Detail now ships `audit_events` (last 50, chronological) + `audit_chain_valid`**;
+  `OfficerDetail.tsx` renders the timeline (seq, English action/actor labels, UTC time,
+  short hash) + green/red chain-integrity badge; **Delete + Export buttons are hidden
+  for `DEMO_OFFICER`** (role read from the JWT payload, fails closed).
+- **Lazy Leaflet map:** `OfficerMap.tsx` (react-leaflet 5 + leaflet 1.9.4, `CircleMarker`
+  — no default icon assets), photo GPS else district centroid (new
+  `data/districtCentroids.ts`, popup labels the source), first 100 rows; `React.lazy` +
+  `Suspense` **inside `OfficerShell`** behind Table | Map tabs; Workbox `NetworkOnly`
+  for `tile.openstreetmap.org`. Verified: **`grep -cE "Officer|leaflet" dist/sw.js` = 0**.
+
+## Verification (2026-12-17, final run)
+
+| Check | Result |
+|---|---|
+| Backend SQLite | **76 passed** (23 baseline + 34 4A + 19 4B) |
+| Backend PostGIS + `alembic check` | **76 passed**; up→down→up of `0004` clean; "No new upgrade operations detected" |
+| `tsc --noEmit` | clean |
+| Vitest | **57 passed** (9 files: 40 baseline + 10 4A + 7 4B detail + 2 4B dashboard + …) |
+| Budgets | **BUDGET OK** — main JS **120.77 kB gzip** (≤150), precache **621.12 KiB** (≤650, 17 files) |
+| Officer/map out of SW | `grep -cE "Officer\|leaflet" dist/sw.js` → **0** (OfficerShell 5.96 kB gz, OfficerMap 45.85 kB gz + 6.36 kB css — all lazy) |
+
+## Bugs & incidents found in Phase 4 (and fixed)
+
+1. **Plan assumption wrong: `payload_hash/farmer_name/phone/village` were NOT NULL**
+   (0001) — tombstone would 500 on Postgres. Fixed via migration `0004`; plan's
+   "reports is untouched" claim corrected.
+2. **Supabase sign body was snake_case** (`expires_in`) — API wants camelCase
+   `expiresIn`; also added the never-public `StorageError` guard + 502 handler
+   (found during the user's 4-item 4A review).
+3. **Report doc typos** in the 4A build report ("using received_at", "5-state enum",
+   wrong queue columns) — corrected against the code during the same review.
+4. **`OfficerMap` JSDoc contained `**/`** which closed the block comment early (tsc
+   TS1161 cascade) — comment rephrased.
+5. **`vi.fn(() => null)` literal typing** rejected `mockReturnValue("OFFICER")` —
+   annotated `string | null`.
+6. (4A round) zombie pytest holding `idle in transaction` blocked every PG TRUNCATE —
+   tests now close sessions before the next test; `verify_audit_chain` runs on the
+   same session.
+
+## Design decisions
+
+Recorded as **D8–D16 in `DECISIONS_AND_HISTORY.md`** (masking resolution, demo status
+updates, `seq` ordering, auth-then-410 gate order, 0004, CSV pre-quoting, budget
+isolation, post-commit storage deletes, Supabase sign contract).

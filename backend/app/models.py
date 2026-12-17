@@ -26,6 +26,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    Integer,
     String,
     UniqueConstraint,
 )
@@ -72,6 +73,14 @@ class AuditActor(str, enum.Enum):  # used from phase 4 (audit_events)
     SYSTEM = "SYSTEM"
 
 
+class AuditAction(str, enum.Enum):
+    REPORT_CREATED = "REPORT_CREATED"
+    REPORT_SUBMITTED = "REPORT_SUBMITTED"
+    INTIMATION_RECORDED = "INTIMATION_RECORDED"
+    STATUS_UPDATED = "STATUS_UPDATED"
+    REPORT_REDACTED = "REPORT_REDACTED"  # phase 4B tombstone
+
+
 def enum_col(cls, length: int = 32) -> SAEnum:
     return SAEnum(
         cls,
@@ -113,16 +122,19 @@ class Report(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)  # client UUID
-    upload_token_hash: Mapped[str] = mapped_column(String(64))
-    payload_hash: Mapped[str] = mapped_column(String(64))
+    upload_token_hash: Mapped[str] = mapped_column(String(64))  # survives tombstone
+    # payload_hash/farmer_name/phone/village are nulled by the phase-4B
+    # tombstone (migration 0004 drops their NOT NULL); upload_token_hash
+    # deliberately stays NOT NULL so a farmer retry authenticates -> 410.
+    payload_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     is_seed: Mapped[bool] = mapped_column(Boolean, default=False)
 
     event_id: Mapped[str] = mapped_column(ForeignKey("events.id"))
 
-    farmer_name: Mapped[str] = mapped_column(String(120))
-    phone: Mapped[str] = mapped_column(String(20))
-    district: Mapped[str] = mapped_column(String(32))
-    village: Mapped[str] = mapped_column(String(120))
+    farmer_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    district: Mapped[str] = mapped_column(String(32))  # kept: non-PII, not redacted
+    village: Mapped[str | None] = mapped_column(String(120), nullable=True)
     survey_number: Mapped[str | None] = mapped_column(String(60), nullable=True)
     tenure: Mapped[str] = mapped_column(enum_col(Tenure))
     crop_type: Mapped[str] = mapped_column(String(32))
@@ -180,3 +192,48 @@ class Photo(Base):
     trust_flags: Mapped[dict] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"), default=dict
     )
+
+
+class AuditEvent(Base):
+    """Hash-chained audit trail - ZERO PII in details (see audit.py).
+
+    ``seq`` is a per-report 1..N counter assigned under the parent row lock:
+    ordering must never depend on timestamps (same-ms writes + random UUIDv4
+    ids would otherwise reorder the chain and fail verify_audit_chain).
+    ``report_id`` FK is deliberately non-cascading: tombstoning keeps the
+    audit history; report rows themselves are never deleted.
+    """
+
+    __tablename__ = "audit_events"
+    __table_args__ = (
+        UniqueConstraint("report_id", "seq", name="uq_audit_events_report_seq"),
+        Index("ix_audit_events_report_id", "report_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    report_id: Mapped[str] = mapped_column(ForeignKey("reports.id"))
+    actor: Mapped[str] = mapped_column(enum_col(AuditActor))
+    action: Mapped[str] = mapped_column(enum_col(AuditAction))
+    details: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), default=dict
+    )
+    seq: Mapped[int] = mapped_column(Integer)  # 1-based per report
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    prev_hash: Mapped[str] = mapped_column(String(64))  # "GENESIS" for seq 1
+    hash: Mapped[str] = mapped_column(String(64))
+
+
+class StorageCleanupQueue(Base):
+    """Best-effort retry list for storage files we failed to delete (4B)."""
+
+    __tablename__ = "storage_cleanup_queue"
+    __table_args__ = (Index("ix_storage_cleanup_queue_storage_key", "storage_key"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    storage_key: Mapped[str] = mapped_column(String(255))
+    report_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    done: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -13,16 +13,24 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import bcrypt
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
+from app.config import settings
 from app.constants import SEED_EVENT_ID, SEED_EVENT_NAME, SEED_EVENT_REGION, SEED_EVENT_STARTS_AT
 from app.db import Base, get_db
 from app.main import app
 from app.models import Event
 from app.storage import LocalDiskStorage, get_storage
+
+# Officer test credentials (used by the autouse settings fixture + login helpers).
+_TEST_OFFICER_PASSWORD = "correct-horse-battery"
+_TEST_OFFICER_HASH = bcrypt.hashpw(
+    _TEST_OFFICER_PASSWORD.encode("utf-8"), bcrypt.gensalt(rounds=4)
+).decode("utf-8")
 
 TEST_DB_URL = os.environ.get("TEST_DATABASE_URL")
 _pg_engine = None
@@ -54,9 +62,38 @@ def _engine_for_tests(tmp_path: Path):
 def _clean_tables(engine) -> None:
     with engine.begin() as conn:
         if engine.dialect.name == "postgresql":
-            conn.execute(text("TRUNCATE TABLE photos, reports RESTART IDENTITY CASCADE"))
+            # audit_events has a NON-cascading FK to reports (audit history
+            # outlives redaction), so it must be listed explicitly - TRUNCATE
+            # would otherwise fail the FK check. storage_cleanup_queue has no
+            # FK but is listed for completeness (phase 4).
+            conn.execute(
+                text(
+                    "TRUNCATE TABLE audit_events, photos, reports, "
+                    "storage_cleanup_queue RESTART IDENTITY CASCADE"
+                )
+            )
         else:  # sqlite - per-test file database is already empty
             pass
+
+
+@pytest.fixture(autouse=True)
+def _test_settings(monkeypatch):
+    """Deterministic officer/rate-limit/storage settings for every test.
+
+    Rate limiting is OFF by default (guardrail: bypassable in unit tests);
+    ``test_phase4a_officer.py::test_rate_limit_429`` flips it on locally.
+    """
+    monkeypatch.setattr(settings, "rate_limit_enabled", False)
+    monkeypatch.setattr(settings, "rate_limit_auth_per_min", 10)
+    monkeypatch.setattr(settings, "rate_limit_write_per_min", 120)
+    monkeypatch.setattr(settings, "jwt_secret", "unit-test-jwt-secret-0123456789abcdef0123")
+    monkeypatch.setattr(settings, "jwt_expiry_minutes", 60)
+    monkeypatch.setattr(settings, "officer_username", "chief")
+    monkeypatch.setattr(settings, "officer_password_hash", _TEST_OFFICER_HASH)
+    monkeypatch.setattr(settings, "demo_mode", True)
+    monkeypatch.setattr(settings, "storage_backend", "local")
+    monkeypatch.setattr(settings, "storage_signing_secret", "unit-test-storage-secret-0123456789abcdef")
+    yield
 
 
 @pytest.fixture()
@@ -111,6 +148,25 @@ def client(db_factory, storage):
 @pytest.fixture()
 def token() -> str:
     return "t" * 64  # 64-char fake high-entropy token
+
+
+@pytest.fixture()
+def officer_headers(client) -> dict:
+    """Fresh OFFICER JWT from the real /auth/login endpoint."""
+    res = client.post(
+        "/api/v1/auth/login",
+        json={"username": "chief", "password": _TEST_OFFICER_PASSWORD},
+    )
+    assert res.status_code == 200, res.text
+    return {"Authorization": f"Bearer {res.json()['access_token']}"}
+
+
+@pytest.fixture()
+def demo_headers(client) -> dict:
+    """Fresh DEMO_OFFICER JWT (settings.demo_mode is true by default)."""
+    res = client.post("/api/v1/auth/demo-login")
+    assert res.status_code == 200, res.text
+    return {"Authorization": f"Bearer {res.json()['access_token']}"}
 
 
 @pytest.fixture()

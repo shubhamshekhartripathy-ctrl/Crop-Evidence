@@ -28,15 +28,27 @@ from fastapi import APIRouter, Depends, Form, Header, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..audit import append_audit, latest_audit
+from ..auth import full_officer_or_none
 from ..config import settings
 from ..db import get_db, insert_ignore
 from ..domain import compute_72h_status, to_utc
 from ..hashing import payload_hash_from_model, sha256_hex, tokens_equal
-from ..models import CaptureSource, Event, Photo, PhotoKind, Report
+from ..models import (
+    AuditAction,
+    AuditActor,
+    CaptureSource,
+    Event,
+    Photo,
+    PhotoKind,
+    Report,
+    StorageCleanupQueue,
+)
+from ..ratelimit import rate_limit
 from ..schemas import (
     PhotoUploadMeta,
     ReceiptOut,
@@ -133,6 +145,7 @@ def upsert_report(
     body: ReportCreate,
     token: str = Depends(require_token),
     db: Session = Depends(get_db),
+    _limit: None = Depends(rate_limit("write")),
 ):
     """Idempotent create. A draft is frozen after its first upload attempt:
     the server accepts exactly one payload per id, forever (until deletion).
@@ -188,6 +201,17 @@ def upsert_report(
     if row is None:  # pragma: no cover - defensive
         raise HTTPException(status_code=500, detail="Insert did not persist")
     if row.payload_hash == new_hash and tokens_equal(row.upload_token_hash, token):
+        # REPORT_CREATED audit: only when this request actually inserted the
+        # row (we only reach the insert path when the row was absent above).
+        # Re-select FOR UPDATE first so a truly concurrent identical create
+        # serialises here instead of racing the seq counter; if the other
+        # writer already appended, we skip (one create -> one audit entry).
+        locked = db.execute(
+            select(Report).where(Report.id == rid).with_for_update()
+        ).scalar_one()
+        if latest_audit(db, rid) is None:
+            append_audit(db, locked, AuditActor.FARMER, AuditAction.REPORT_CREATED, {})
+            db.commit()
         return JSONResponse(
             {"id": rid, "payload_hash": new_hash, "status": "created"},
             status_code=201,
@@ -226,6 +250,7 @@ async def upload_photo(
     token: str = Depends(require_token),
     db: Session = Depends(get_db),
     storage: LocalDiskStorage = Depends(get_storage),
+    _limit: None = Depends(rate_limit("write")),
 ):
     rid, pid = str(report_id), str(photo_id)
     report = load_report(db, rid, token, for_update=True)
@@ -301,7 +326,7 @@ async def upload_photo(
     # conflicting upload or a rollback cleanup can never touch another
     # photo's file.
     storage_key = f"reports/{rid}/{pid}/{server_sha}{_photo_extension(fmt)}"
-    storage.save(storage_key, data)
+    storage.save_photo_bytes(storage_key, data)
 
     try:
         db.add(
@@ -325,7 +350,7 @@ async def upload_photo(
         # Concurrent upload filled UNIQUE(report_id, kind) between our check
         # and our commit (spec: concurrent retries must not 500).
         db.rollback()
-        storage.delete(storage_key)  # do not orphan the file
+        storage.delete_photo_bytes(storage_key)  # do not orphan the file
         raise HTTPException(status_code=409, detail=f"Photo slot {meta.kind.value} already filled")
     return JSONResponse(
         {"id": pid, "status": "created", "server_sha256": server_sha},
@@ -341,6 +366,7 @@ def submit_report(
     body: ReportSubmitIn,
     token: str = Depends(require_token),
     db: Session = Depends(get_db),
+    _limit: None = Depends(rate_limit("write")),
 ):
     """Freeze the photo set and issue the server receipt.
 
@@ -388,6 +414,13 @@ def submit_report(
         )
 
     report.submitted_at = datetime.now(timezone.utc)
+    append_audit(
+        db,
+        report,
+        AuditActor.FARMER,
+        AuditAction.REPORT_SUBMITTED,
+        {"photo_count": len(requested)},
+    )
     db.commit()
     return JSONResponse(_receipt(db, report), status_code=200)
 
@@ -400,6 +433,7 @@ def patch_intimation(
     body: ReportIntimationIn,
     token: str = Depends(require_token),
     db: Session = Depends(get_db),
+    _limit: None = Depends(rate_limit("write")),
 ):
     """Record the official intimation (helpline/insurer/bank docket).
 
@@ -420,6 +454,8 @@ def patch_intimation(
 
     report.intimated_at = body.intimated_at
     report.docket_number = body.docket_number
+    # Docket number is PII-adjacent: audit details stay empty (guardrail 5).
+    append_audit(db, report, AuditActor.FARMER, AuditAction.INTIMATION_RECORDED, {})
     db.commit()
 
     return JSONResponse(
@@ -439,6 +475,122 @@ def patch_intimation(
             intimated_at=report.intimated_at,
             docket_number=report.docket_number,
         ).model_dump(mode="json"),
+        status_code=200,
+    )
+
+
+# --------------------------------------------- DELETE (phase-4B tombstone)
+
+def retry_storage_cleanup(db: Session, storage=None) -> dict:
+    """Retry queued storage deletions left behind by a tombstone cleanup.
+
+    Files are NOT transactional: the tombstone commit is durable before any
+    byte is touched, so every file-delete failure lands in
+    ``storage_cleanup_queue`` and is replayed here (cron consumer arrives
+    in Phase 6). Explicit ``db.commit()`` - retried state must survive the
+    caller's session (plan fix 5).
+    """
+    if storage is None:
+        storage = get_storage()
+    rows = list(
+        db.scalars(
+            select(StorageCleanupQueue).where(StorageCleanupQueue.done.is_(False))
+        ).all()
+    )
+    deleted = failed = 0
+    now = datetime.now(timezone.utc)
+    for row in rows:
+        try:
+            storage.delete_photo_bytes(row.storage_key)
+            row.done = True
+            row.last_error = None
+            deleted += 1
+        except Exception as exc:  # noqa: BLE001 - any backend failure counts
+            row.attempts = (row.attempts or 0) + 1
+            row.last_error = str(exc)[:500]
+            failed += 1
+        row.updated_at = now
+    db.commit()
+    return {"processed": len(rows), "deleted": deleted, "failed": failed}
+
+
+@router.delete("/reports/{report_id}")
+def delete_report(
+    report_id: UUID,
+    db: Session = Depends(get_db),
+    storage=Depends(get_storage),
+    authorization: str | None = Header(default=None),
+    x_upload_token: str | None = Header(default=None),
+    _limit: None = Depends(rate_limit("write")),
+):
+    """Tombstone deletion (guardrail 4). Auth order IS the contract:
+
+    * ``Authorization`` header present -> OFFICER JWT only (401 invalid,
+      403 demo) with NO fallback to X-Upload-Token;
+    * otherwise ``X-Upload-Token`` -> shared gate 404 -> 403 -> 410;
+    * no credentials at all -> 403.
+
+    Then ONE transaction under the parent row lock: set ``deleted_at``,
+    null the PII + ``payload_hash`` (``upload_token_hash`` survives so the
+    farmer's retry authenticates and then hits 410), delete photo rows and
+    append ``REPORT_REDACTED`` - commit. Storage files are deleted only
+    AFTER the commit; each failure is queued + explicitly committed.
+    """
+    rid = str(report_id)
+    claims = full_officer_or_none(authorization)
+    if claims is not None:
+        actor = AuditActor.OFFICER
+        report = db.execute(
+            select(Report).where(Report.id == rid).with_for_update()
+        ).scalar_one_or_none()
+        if report is None:
+            raise HTTPException(status_code=404, detail="Unknown report id")
+        if report.deleted_at is not None:
+            raise HTTPException(status_code=410, detail="Report was deleted")
+    else:
+        if not x_upload_token or len(x_upload_token) < 32:
+            raise HTTPException(
+                status_code=403, detail="Missing or invalid X-Upload-Token"
+            )
+        # Shared farmer gate: 404 -> 403 -> 410, row locked (load_report).
+        report = load_report(db, rid, x_upload_token, for_update=True)
+        actor = AuditActor.FARMER
+
+    # ---- transaction 1: the tombstone itself (row lock held) ----
+    report.deleted_at = datetime.now(timezone.utc)
+    report.farmer_name = None
+    report.phone = None
+    report.village = None
+    report.survey_number = None
+    report.insurance_application_no = None
+    report.docket_number = None
+    report.payload_hash = None  # upload_token_hash deliberately survives
+    storage_keys = list(
+        db.scalars(select(Photo.storage_key).where(Photo.report_id == rid)).all()
+    )
+    db.execute(delete(Photo).where(Photo.report_id == rid))
+    append_audit(db, report, actor, AuditAction.REPORT_REDACTED, {})
+    db.commit()
+
+    # ---- after commit: storage files (failures -> queue + explicit commit) ----
+    failed: list[tuple[str, str]] = []
+    for key in storage_keys:
+        try:
+            storage.delete_photo_bytes(key)
+        except Exception as exc:  # noqa: BLE001 - queue anything that throws
+            failed.append((key, str(exc)[:500]))
+    if failed:
+        for key, err in failed:
+            db.add(StorageCleanupQueue(storage_key=key, report_id=rid, last_error=err))
+        db.commit()  # explicit: queue rows must outlive this request
+
+    return JSONResponse(
+        {
+            "id": rid,
+            "status": "deleted",
+            "photos_removed": len(storage_keys) - len(failed),
+            "queued_for_cleanup": len(failed),
+        },
         status_code=200,
     )
 

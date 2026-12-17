@@ -86,3 +86,21 @@ vs officer-only GET (→ demo-only `/summary` with zero PII).
 | — | Native speaker review of ALL HI/OR strings | before release | Standing user rule; Phase 3 shipped 183 keys/locales with `__meta__.status = NEEDS NATIVE SPEAKER REVIEW` + `last_checked: 2026-12-16` in each catalog. |
 | — | Consent v2 exact text | before release | Phase 3 shipped the scrollable notice + checkbox gate + version `2026-12-16.2`; the legal/domain wording itself still needs review. |
 | — | Whether the interviewer/user wants `git init` | immediate | No repo exists at all (see IMPLEMENTATION_STATUS §6). |
+
+## 5. Phase 4 decisions (D8–D16, 2026-12-16/17)
+
+| # | Decision | Alternative rejected | Reasoning |
+|---|---|---|---|
+| D8 | **Masking (user-confirmed):** list masks phones for EVERYONE; detail unmasked for full `OFFICER`; DEMO non-seed masks name/phone (+ insurance/docket in detail), seed rows full | Scope line "no masking for OFFICER" for lists | Guardrail text is explicit ("lists masked phones, detail unmasked"); flagged the contradiction, user chose the guardrail reading (2026-12-17) |
+| D9 | `DEMO_OFFICER` **may** `PATCH /reports/{id}/status` | Make status OFFICER-only | Restriction list (DELETE/CSV/masking) is exhaustive; reviewers need the workflow on synthetic data |
+| D10 | Audit chain ordered by **`seq` incremented under the parent-row `FOR UPDATE` lock**, replay `ORDER BY seq ASC` | `(created_at, id)` ordering | Same-ms writes + random UUIDv4 reorder the chain; lock + counter is the only total order that cannot fork |
+| D11 | Tombstone gate order **auth → 404 → 410**; present-but-invalid JWT = 401 with **no fallback** to `X-Upload-Token`; `upload_token_hash` is never nulled | Null the token hash too / fall back to token auth | Farmer retry must authenticate and then see 410 (hiding the deletion behind 403 is worse); a broken JWT must not degrade into farmer auth |
+| D12 | Migration **`0004` drops NOT NULL** on `payload_hash/farmer_name/phone/village` | Assume 0001 columns were nullable (plan text) | They were NOT NULL — the redaction UPDATE would fail on Postgres; `upload_token_hash` deliberately stays NOT NULL |
+| D13 | CSV sanitizer runs **before** `csv.writer`, prefixing `'` when the cell (or its lstrip form) starts with `= + - @ \t \r`; applied to every cell | Post-quote inspection / only user columns | Injection defense belongs before quoting; greppable in one helper, cost≈ 0 |
+| D14 | Officer + map code isolated from the farmer budget **four ways**: App-level lazy route, shell-level lazy map (`React.lazy`+`Suspense` inside `OfficerShell`), Workbox `globIgnores` (Officer*/leaflet*), `NetworkOnly` tiles | One bundle / runtime-only checks | Keeps main ≤150 kB gzip and precache ≤650 KiB **and** keeps officer/map code out of the farmer's offline shell entirely; verified by `grep -cE "Officer\|leaflet" dist/sw.js` = 0 |
+| D15 | Storage files deleted **after** the tombstone commit; failures → `storage_cleanup_queue` + explicit `db.commit()`; `retry_storage_cleanup` unit-tested | Delete files inside the transaction / silent best-effort | Files aren't transactional; a crash mid-loop must leave a durable work list (cron consumer = Phase 6) |
+| D16 | Supabase `create_signed_url` = `POST …/object/sign/…` with camelCase `{"expiresIn"}`, absolute-URL assembly, **no public-URL fallback** (`StorageError` → 502) | Public bucket URLs / snake_case body | Private bucket + short-lived signed URLs only; a malformed sign response is an error, never a permission grant |
+
+Trade-off added to §3: **in-memory sliding-window rate limiter** is single-process
+(correct for the Render free-tier demo, wrong behind multiple workers — revisit if the
+deployment ever scales out).

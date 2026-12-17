@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import DemoBanner from "./components/DemoBanner";
 import Disclaimer from "./components/Disclaimer";
 import ReportForm from "./components/ReportForm";
@@ -9,6 +9,10 @@ import EvidencePacket from "./components/EvidencePacket";
 import { requestPersistentStorage } from "./db";
 import { parsePath, onNavigate, type Route } from "./lib/router";
 import { LOCALE_LABELS, useI18n, type Locale } from "./lib/i18n";
+
+// Officer console is a separate chunk: it (and any map code it pulls in)
+// never lands in the farmer's main bundle or the 650 KiB precache budget.
+const OfficerShell = lazy(() => import("./components/officer/OfficerShell"));
 
 export default function App() {
   const { t, locale, setLocale } = useI18n();
@@ -38,6 +42,21 @@ export default function App() {
       ))}
     </select>
   );
+
+  // Officer console: its own shell (English-only, no farmer chrome).
+  if (route.name === "officer") {
+    return (
+      <Suspense
+        fallback={
+          <p className="p-6 text-sm text-gray-600" data-testid="officer-loading">
+            Loading…
+          </p>
+        }
+      >
+        <OfficerShell />
+      </Suspense>
+    );
+  }
 
   // Packet route: minimal chrome (print hides the header) so the printed
   // page contains the packet only.

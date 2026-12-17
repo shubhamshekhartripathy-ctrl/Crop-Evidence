@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .constants import CROP_TYPES, ODISHA_DISTRICTS, SUPPORTED_LOCALES
-from .models import CaptureSource, ClaimType, PhotoKind, Tenure
+from .models import CaptureSource, ClaimType, PhotoKind, ReviewStatus, Tenure
 
 
 def _as_utc(value) -> datetime:
@@ -201,3 +201,147 @@ class HealthOut(BaseModel):
     db: str
     demo_mode: bool
     version: str
+
+
+# ------------------------------------------------------------ phase 4: auth
+
+class LoginIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class TokenOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    access_token: str
+    token_type: str = "bearer"
+    role: str
+    expires_in: int
+
+
+# --------------------------------------------------- phase 4: officer views
+
+class OfficerPhotoOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    kind: str
+    capture_source: str
+    captured_at: datetime | None = None
+    client_sha256: str
+    server_sha256: str
+    location_lat: float | None = None
+    location_lon: float | None = None
+    url: str  # short-lived signed URL (local HMAC or Supabase)
+
+    @field_validator("captured_at")
+    @classmethod
+    def _utc_captured(cls, v):
+        return _as_utc(v) if v is not None else v
+
+
+class OfficerReportListItem(BaseModel):
+    """List row. Phones are ALWAYS masked here; farmer_name masking depends
+    on role + is_seed (server-side, see routers/officer.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    farmer_name: str
+    phone: str
+    district: str
+    crop_type: str
+    claim_type: str
+    tenure: str
+    review_status: str
+    submitted_locale: str
+    submitted_at: datetime | None = None
+    received_at: datetime
+    photo_count: int
+    has_photo: bool
+    window_72h_status: str
+    is_seed: bool
+    map_lat: float | None = None  # photo GPS if any (else null -> client centroid)
+    map_lon: float | None = None
+
+    @field_validator("submitted_at", "received_at")
+    @classmethod
+    def _utc_list(cls, v):
+        return _as_utc(v) if v is not None else v
+
+
+class OfficerReportListOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[OfficerReportListItem]
+    total: int
+    page: int
+    page_size: int
+
+
+class AuditEventOut(BaseModel):
+    """One hash-chained audit row as rendered on the officer timeline.
+
+    ``details`` is PII-free by construction (append_audit + grep test);
+    exposing ``prev_hash``/``hash`` lets the UI show chain linkage without
+    re-deriving anything client-side.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    seq: int
+    actor: str
+    action: str
+    details: dict
+    created_at: datetime
+    prev_hash: str
+    hash: str
+
+    @field_validator("created_at")
+    @classmethod
+    def _utc_event(cls, v):
+        return _as_utc(v)
+
+
+class OfficerReportDetailOut(OfficerReportListItem):
+    """Detail = list fields + full record. Masking decisions for DEMO_OFFICER
+    (farmer_name, phone, docket_number, insurance_application_no on non-seed
+    reports) are applied by the route BEFORE construction."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    village: str
+    survey_number: str | None = None
+    insurance_application_no: str | None = None
+    damage_observed_at: datetime
+    damaged_area_acres: float
+    estimated_loss_pct: float
+    filed_by_helper: bool
+    consent_version: str
+    consent_at: datetime
+    intimated_at: datetime | None = None
+    docket_number: str | None = None
+    photos: list[OfficerPhotoOut]
+    # Phase 4B: timeline + chain-integrity flag for the detail view.
+    audit_events: list[AuditEventOut] = []
+    audit_chain_valid: bool = True
+
+    @field_validator("damage_observed_at", "consent_at")
+    @classmethod
+    def _utc_detail(cls, v):
+        return _as_utc(v)
+
+
+class StatusPatchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    review_status: ReviewStatus
+
+
+class StatusPatchOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    review_status: str

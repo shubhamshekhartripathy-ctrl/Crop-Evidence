@@ -37,6 +37,9 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
+        // Officer route + map chunks (js AND css) are online-only tools:
+        // keep them out of the farmer's 650 KiB precache budget entirely.
+        globIgnores: ["**/Officer*", "**/leaflet*"],
         navigateFallback: "index.html",
         cleanupOutdatedCaches: true,
         runtimeCaching: [
@@ -48,6 +51,12 @@ export default defineConfig({
           {
             // Object storage (Supabase signed URLs) - same rule.
             urlPattern: /^https:\/\/[^/]+\.supabase\.(co|in)\//,
+            handler: "NetworkOnly",
+          },
+          {
+            // OpenStreetMap tiles: the officer map is an online-only tool -
+            // NetworkOnly keeps tiles out of Cache Storage entirely.
+            urlPattern: /^https:\/\/tile\.openstreetmap\.org\//,
             handler: "NetworkOnly",
           },
         ],

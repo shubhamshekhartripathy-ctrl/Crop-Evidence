@@ -5,11 +5,18 @@
  * `popstate`. App subscribes to both and re-derives the route from
  * location.pathname — one source of truth, no route state drift.
  */
-export type Route = { name: "home" } | { name: "packet"; id: string };
+export type Route =
+  | { name: "home" }
+  | { name: "packet"; id: string }
+  | { name: "officer" };
 
 export function parsePath(pathname: string): Route {
   const m = /^\/packet\/([A-Za-z0-9-]+)$/.exec(pathname);
-  return m ? { name: "packet", id: m[1] } : { name: "home" };
+  if (m) return { name: "packet", id: m[1] };
+  // Officer console: exact path only, and nothing in the farmer UI links
+  // to it (the URL is the door).
+  if (/^\/officer\/?$/.test(pathname)) return { name: "officer" };
+  return { name: "home" };
 }
 
 export function navigate(path: string): void {

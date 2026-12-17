@@ -32,7 +32,7 @@ native speaker before release.
 | 1 | Thin slice: monorepo, Docker PostGIS, Alembic, one form + one photo saved offline, synced and listed; demo banner + upload limit from day one | **DONE (this tag)** |
 | 2 | Reliability: submit + receipts, per-photo resume, Web Locks, backoff matrix, 403/409/410 tests, 3-photo freeze at Confirm & Send, intimation recorder, real-PostGIS CI | **DONE (this tag)** |
 | 3 | Farmer experience: full i18n (en/hi/or, 183 keys), 72-hour guidance UI, helpline + intimation, consent v2, device wipe, Evidence Packet, subset fonts | **DONE (this tag)** |
-| 4 | Officer dashboard + privacy: JWT, filters, map, review, tombstone delete, audit chain, CSV, Supabase Storage, demo purge | TODO |
+| 4 | Officer dashboard + privacy: JWT, filters, map, review, tombstone delete, audit chain, CSV, Supabase Storage (demo purge cron → Phase 6) | **DONE (4A + 4B)** |
 | 5 | Trust signals + flood layer (Sentinel-1 or synthetic SAMPLE DATA) | TODO |
 | 6 | Demo mode, Playwright offline→online, CI, airplane-mode test, this README finished with measured numbers only | TODO |
 
@@ -42,28 +42,43 @@ report" warning.
 
 ---
 
-## Tests & CI (Phase 2–3)
+## Tests & CI (Phase 2–4)
 
 Both backends are tested continuously — SQLite for speed, **real PostGIS** for truth:
 
 ```bash
 # Backend — SQLite (fast)
-cd backend && .venv/bin/python -m pytest -q          # 23 tests
+cd backend && .venv/bin/python -m pytest -q          # 76 tests
 
 # Backend — real PostGIS (conda-forge PG 17 + PostGIS 3.5 in this repo's setup)
 export DATABASE_URL="postgresql+psycopg://crop@localhost:5433/crop_evidence"
 export TEST_DATABASE_URL="$DATABASE_URL"
 .venv/bin/alembic upgrade head && .venv/bin/alembic check
-.venv/bin/python -m pytest -q                        # same 23 tests
+.venv/bin/python -m pytest -q                        # same 76 tests
 
 # Frontend
-cd frontend && npm test                              # Vitest + fake-indexeddb, 40 tests
+cd frontend && npm test                              # Vitest + fake-indexeddb, 57 tests
 npm run build
 node ../scripts/check-budgets.mjs                     # main JS < 150 kB gzip, precache < 650 KiB
+grep -cE "Officer|leaflet" dist/sw.js                 # must print 0 (officer/map never precached)
 
 # Rebuild the 4 subset font files (needs fonttools + brotli, network)
 bash scripts/subset-fonts.sh                          # -> frontend/public/fonts/*.woff2
 ```
+
+### Officer console env vars (Phase 4)
+
+| Var | Where | Notes |
+|---|---|---|
+| `OFFICER_USERNAME` / `OFFICER_PASSWORD_HASH` | backend | login credential; bcrypt hash, env-only (never in the frontend) |
+| `JWT_SECRET` | backend | HS256 secret, ≥32 chars; tokens expire in 60 min |
+| `DEMO_MODE` | backend | `true` enables `POST /auth/demo-login` (else 404) + demo masking rules |
+| `RATE_LIMIT_ENABLED`, `RATE_LIMIT_AUTH_PER_MIN`, `RATE_LIMIT_WRITE_PER_MIN` | backend | sliding-window limiter (auth 10/min, writes 120/min); tests bypass by default |
+| `STORAGE_BACKEND` | backend | `local` (HMAC signed URLs) or `supabase` |
+| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` / `STORAGE_BUCKET` | backend | bucket default `crop-evidence-photos`; sign endpoint uses `{"expiresIn": n}` |
+| `STORAGE_SIGNING_SECRET` | backend | local signed-URL HMAC key (falls back to `JWT_SECRET`) |
+| `VITE_DEMO_MODE` | frontend | `true` shows the Demo Officer button on `/officer` |
+| `VITE_API_BASE_URL` | frontend | defaults to `http://localhost:8000` |
 
 `.github/workflows/ci.yml` runs all of the above on every push/PR against a
 `postgis/postgis:16-3.4` service container. `scripts/verify-deploy.sh <frontend-url>
@@ -259,12 +274,13 @@ cd frontend && npx vercel --prod      # set VITE_API_URL=https://<api>.onrender.
 
 ## Measured numbers (measured, not estimated — phase 6 moves this table up)
 
-| Metric | Value (2026-12-10, this machine) |
+| Metric | Value (2026-12-17, Phase 4) |
 |---|---|
-| Main JS bundle | 360.39 kB raw / **113.16 kB gzip** |
-| CSS | 12.33 kB raw / 3.38 kB gzip |
-| Service-worker precache | 13 entries, 390.81 KiB (incl. 3 optimized icon PNGs) |
-| Backend tests | 12 tests, 0.40 s |
+| Main JS bundle | **120.77 kB gzip** (limit 150) |
+| Officer chunks (lazy, not precached) | OfficerShell 5.96 kB gz · OfficerMap 45.85 kB gz + 6.36 kB css |
+| Service-worker precache | 17 entries, **621.12 KiB** (limit 650); 0 `Officer\|leaflet` refs |
+| Backend tests | **76 tests** (SQLite + real PostGIS, both green) |
+| Frontend tests | **57 tests** (9 files) |
 | Photo compression target | ~300 kB JPEG (client-side, canvas) |
 
 ## Privacy & security notes

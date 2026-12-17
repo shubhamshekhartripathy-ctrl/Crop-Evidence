@@ -29,8 +29,26 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 5 * 1024 * 1024  # 5 MB per photo request
     max_image_pixels: int = 24_000_000  # ~24 MP decode cap
 
-    consent_version: str = "2026-12-10.1"
+    consent_version: str = "2026-12-16.2"  # matches frontend CONSENT_VERSION (Phase 3)
     app_version: str = "0.1.0"
+
+    # --- Officer auth (phase 4, guardrail 3) ---
+    officer_username: str = "officer"
+    officer_password_hash: str = ""  # bcrypt hash from OFFICER_PASSWORD_HASH; empty = login disabled
+    jwt_secret: str = "dev-only-change-me-0123456789abcdef0123456789"  # >=32 bytes (PyJWT HS256 minimum)
+    jwt_expiry_minutes: int = 60
+
+    # --- Storage backends (phase 4, guardrail 7) ---
+    storage_backend: str = "local"  # local | supabase
+    storage_signing_secret: str = ""  # local signed URLs; falls back to jwt_secret
+    supabase_url: str = ""
+    supabase_service_role_key: str = ""
+    storage_bucket: str = "crop-evidence-photos"
+
+    # --- Rate limiting (phase 4, guardrail 9) ---
+    rate_limit_enabled: bool = True
+    rate_limit_auth_per_min: int = 10
+    rate_limit_write_per_min: int = 120
 
 
 settings = Settings()
