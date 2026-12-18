@@ -10,6 +10,9 @@ Contents
 --------
 * ``dhash_from_bytes`` / ``hamming_hex`` - 64-bit dHash (16 hex chars),
   pure Pillow (P5-2: no imagehash/numpy/scipy/PyWavelets).
+* ``is_low_entropy_hash`` - flat-frame guard (phase 6): near-flat hashes
+  never cross-flag reports as duplicates; the photo gets the non-countable
+  ``low_entropy`` informational flag instead.
 * ``time_flag`` - EXIF capture time vs damage_observed_at with a small
   skew tolerance; EXIF missing is INFORMATIONAL only (budget Androids and
   WhatsApp legitimately strip EXIF).
@@ -108,6 +111,33 @@ def hamming_hex(a: str, b: str) -> int:
     return bin(int(a, 16) ^ int(b, 16)).count("1")
 
 
+# Low-entropy (flat-frame) guard (phase 6, carry-forward #1): a dHash with
+# almost no set/unset bits comes from a pitch-black, thumb-covered or blank
+# overexposed frame. Such hashes collide across unrelated farmers BY
+# CONSTRUCTION, so duplicate matching must ignore them; the photo instead
+# carries the non-countable informational flag below.
+LOW_ENTROPY_FLAG = "low_entropy"
+LOW_ENTROPY_MIN_BITS = 2  # popcount <= 2  -> effectively flat
+LOW_ENTROPY_MAX_BITS = 62  # popcount >= 62 -> effectively inverted-flat
+
+
+def is_low_entropy_hash(h: str | None) -> bool:
+    """True for near-flat 64-bit dHashes (<= 2 or >= 62 set bits).
+
+    Non-countable informational signal: the photo gets ``low_entropy`` in
+    its stored trust flags (never an officer badge increment) and is
+    skipped on BOTH sides of duplicate matching, so two blank frames from
+    different reports can never cross-flag each other.
+    """
+    if not h or len(h) != 16:
+        return False
+    try:
+        bits = bin(int(h, 16)).count("1")
+    except ValueError:
+        return False
+    return bits <= LOW_ENTROPY_MIN_BITS or bits >= LOW_ENTROPY_MAX_BITS
+
+
 # ---------------------------------------------------------------- time flags
 
 
@@ -203,8 +233,8 @@ def district_flag(
 
 def is_countable_flag(trust_flags: dict | None) -> bool:
     """True when a photo's stored flags should count toward the officer
-    list badge. EXIF_MISSING is informational (never counted); time/district
-    concerns are counted.
+    list badge. EXIF_MISSING and low_entropy are informational (never
+    counted); time/district concerns are counted.
     """
     if not trust_flags:
         return False

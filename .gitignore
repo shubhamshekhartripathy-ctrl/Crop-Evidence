@@ -19,3 +19,7 @@ var/
 
 # OS noise
 .DS_Store
+
+# Playwright E2E artifacts
+frontend/test-results/
+frontend/playwright-report/

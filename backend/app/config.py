@@ -45,6 +45,15 @@ class Settings(BaseSettings):
     supabase_service_role_key: str = ""
     storage_bucket: str = "crop-evidence-photos"
 
+    # --- Phase 6 demo purge (decision D6) ---
+    # Non-seed, non-deleted reports older than this are redacted by
+    # python -m app.purge / POST /admin/purge (demo mode only).
+    demo_purge_after_hours: int = 24
+    # Fail-closed shared secret for POST /api/v1/admin/purge: while empty
+    # (the default) the endpoint answers 403 for EVERY request - an empty
+    # secret must never match an empty header.
+    purge_secret: str = ""
+
     # --- Rate limiting (phase 4, guardrail 9) ---
     rate_limit_enabled: bool = True
     rate_limit_auth_per_min: int = 10

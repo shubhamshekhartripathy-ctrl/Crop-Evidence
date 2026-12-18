@@ -40,7 +40,9 @@ def _enum(name: str, values: list[str]) -> sa.Enum:
 
 def upgrade() -> None:
     # Idempotent; requires a role allowed to create extensions (Supabase: yes).
-    op.execute("CREATE EXTENSION IF NOT EXISTS postgis")
+    # PostgreSQL only - SQLite (E2E / local) has no extensions (phase 6).
+    if op.get_bind().dialect.name == "postgresql":
+        op.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 
     op.create_table(
         "events",

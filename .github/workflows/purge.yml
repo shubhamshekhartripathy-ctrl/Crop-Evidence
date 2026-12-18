@@ -1,0 +1,40 @@
+# Phase 6 · decision D6 — FALLBACK scheduler for the 24-hour demo purge.
+#
+# The PRIMARY scheduler is Supabase pg_cron + pg_net (deploy/purge_cron.sql):
+# it runs inside the database, costs $0, and does not depend on GitHub.
+#
+# CAVEAT (why this is fallback, not primary): GitHub disables scheduled
+# workflows after 60 days of repository inactivity - a quiet repo silently
+# stops purging. Keep this workflow as a safety net only; do not remove
+# pg_cron because "Actions is already scheduled".
+#
+# Safety: `python -m app.purge` refuses to run when DEMO_MODE is not true
+# (exit code 2) unless --force is passed, so pointing this at a production
+# DATABASE_URL fails loudly instead of redacting live data. No --force here
+# on purpose.
+name: Demo purge (fallback)
+
+on:
+  schedule:
+    - cron: "30 17 * * *" # daily 17:30 UTC = 23:00 IST
+  workflow_dispatch: # manual runs for demos / after restore
+
+jobs:
+  purge:
+    name: Purge demo data older than 24h
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run purge (refuses outside DEMO_MODE)
+        run: python -m app.purge
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DEMO_MODE: "true"

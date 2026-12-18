@@ -58,25 +58,129 @@ export function backoffDelayMs(attempts: number, jitter01 = Math.random()): numb
   return base + Math.floor(jitter01 * 500);
 }
 
-let running = false;
+// ------------------------- demo sync-log event bus (phase 6) -------------
+/** Minimal structured events for the ?demo=1 live sync log. Emitted only
+ *  when at least one listener exists - farmer builds without the toolbar
+ *  pay nothing (one Set.size check per event site). */
+export interface SyncEvent {
+  ts: number;
+  kind: "running" | "stage" | "status" | "backoff" | "parked" | "idle";
+  reportId?: string;
+  type?: OutboxRow["type"];
+  attempts?: number;
+  delayMs?: number;
+  status?: number;
+  note?: string;
+}
+type SyncEventListener = (e: SyncEvent) => void;
+const eventListeners = new Set<SyncEventListener>();
 
-export async function runSync(): Promise<void> {
+export function onSyncEvent(fn: SyncEventListener): () => void {
+  eventListeners.add(fn);
+  return () => eventListeners.delete(fn);
+}
+
+/** Emit one event; no-op while nobody listens (demo log + tests). */
+export function emitSyncEvent(e: Omit<SyncEvent, "ts">): void {
+  if (eventListeners.size === 0) return;
+  const ev: SyncEvent = { ts: Date.now(), ...e };
+  for (const fn of eventListeners) fn(ev);
+}
+
+// --------------------- wake-up layer (phase 6, decision D27) -------------
+/** Earlier code only flushed on user actions: a scheduled retry
+ *  (nextAttemptAt) and a reconnect never woke the runner by themselves.
+ *  Three triggers now do: `online` (IMMEDIATE - resets pending backoff,
+ *  phase 6 fix 1), `visibilitychange -> visible` (respects backoff), and
+ *  a single timer armed to the earliest pending nextAttemptAt. */
+let wakeTimer: ReturnType<typeof setTimeout> | null = null;
+let wakeupInstalled = false;
+
+/** Earliest pending delay in ms, or null when nothing is waiting.
+ *  Exported for tests; also drives the wake timer. */
+export async function pendingWakeDelayMs(): Promise<number | null> {
+  const pending = await db.outbox.where("done").equals(0).toArray();
+  let min: number | null = null;
+  for (const op of pending) {
+    if (min === null || op.nextAttemptAt < min) min = op.nextAttemptAt;
+  }
+  return min === null ? null : Math.max(0, min - Date.now());
+}
+
+function armWakeTimer(): void {
+  if (wakeTimer !== null) {
+    clearTimeout(wakeTimer);
+    wakeTimer = null;
+  }
+  void pendingWakeDelayMs().then((delay) => {
+    if (delay === null) return;
+    wakeTimer = setTimeout(() => {
+      wakeTimer = null;
+      void runSync();
+    }, delay + 20);
+  });
+}
+
+/** Install once from main.tsx (idempotent, safe under StrictMode). */
+export function installSyncWakeup(): void {
+  if (wakeupInstalled || typeof window === "undefined") return;
+  wakeupInstalled = true;
+  // Fix 1: reconnect flushes IMMEDIATELY - any pending backoff is reset so
+  // offline-queued drafts do not stall behind nextAttemptAt. Normal 503
+  // backoff stays intact for every other trigger (timer / visibility).
+  window.addEventListener("online", () => {
+    void runSync({ ignoreBackoff: true });
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void runSync();
+  });
+  // Boot flush: reopening the app sends anything still queued (also the
+  // belt-and-braces path if a browser never fires `online` after a reload).
+  void runSync();
+}
+
+/** In-memory fallback (no Web Locks, e.g. node tests): serialize runs via a
+ *  tail promise. A wake-up that lands mid-run is NEVER dropped - it chains
+ *  and executes right after the current run (Web Locks queues the same way
+ *  in real browsers; `if (running) return` used to lose the online flush). */
+let runTail: Promise<void> = Promise.resolve();
+
+export interface RunSyncOptions {
+  /** Reconnect path only (phase 6 fix 1): reset future nextAttemptAt
+   *  gates so queued work flushes at once. */
+  ignoreBackoff?: boolean;
+}
+
+export async function runSync(opts: RunSyncOptions = {}): Promise<void> {
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
   if (locks?.request) {
-    await locks.request("crop-evidence-sync", () => flush());
+    await locks.request("crop-evidence-sync", () => flush(opts));
     return;
   }
-  if (running) return; // in-memory fallback when Web Locks is unavailable
-  running = true;
+  const prev = runTail;
+  let release!: () => void;
+  runTail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
   try {
-    await flush();
+    await flush(opts);
   } finally {
-    running = false;
+    release();
   }
 }
 
-async function flush(): Promise<void> {
+async function flush(opts: RunSyncOptions = {}): Promise<void> {
+  if (opts.ignoreBackoff) {
+    // Reset pending backoff gates to "due now" (online event only).
+    await db.outbox
+      .where("done")
+      .equals(0)
+      .and((o) => o.nextAttemptAt > Date.now())
+      .modify({ nextAttemptAt: Date.now() });
+  }
   await emit("running");
+  emitSyncEvent({ kind: "running" });
   const now = Date.now();
   const ops = await db.outbox
     .where("done")
@@ -114,7 +218,9 @@ async function flush(): Promise<void> {
     }
   }
   await markFullySynced();
+  armWakeTimer(); // schedule the next retry wake (phase 6, D27)
   await emit("idle");
+  emitSyncEvent({ kind: "idle" });
 }
 
 async function hasPending(reportId: string, types: OutboxRow["type"][]): Promise<boolean> {
@@ -148,6 +254,7 @@ async function runOp(op: OutboxRow): Promise<void> {
     await db.outbox.update(op.seq!, { done: 1 });
     return;
   }
+  emitSyncEvent({ kind: "stage", reportId: op.reportId, type: op.type });
 
   if (op.type === "create") {
     const res = await api.putReport(draft.id, draft.token, draft.payload);
@@ -204,6 +311,14 @@ async function handleResult(
   networkError: boolean,
 ): Promise<void> {
   const err = (body ?? {}) as ErrorBody;
+  emitSyncEvent({
+    kind: "status",
+    reportId,
+    type: op.type,
+    status,
+    attempts: op.attempts,
+    note: networkError ? "network" : err.code,
+  });
 
   if (status === 200 || status === 201) {
     await db.outbox.update(op.seq!, { done: 1, lastStatus: status, lastError: undefined });
@@ -298,15 +413,33 @@ async function park(op: OutboxRow, reportId: string, status: number, code: strin
     nextAttemptAt: Number.MAX_SAFE_INTEGER, // parked; user must act
   });
   await db.drafts.update(reportId, { state: "error" });
+  emitSyncEvent({
+    kind: "parked",
+    reportId,
+    type: op.type,
+    status,
+    attempts: op.attempts + 1,
+    note: code,
+  });
 }
 
 async function scheduleRetry(op: OutboxRow, status: number, code: string): Promise<void> {
   const attempts = op.attempts + 1;
+  const delayMs = backoffDelayMs(attempts);
   await db.outbox.update(op.seq!, {
     attempts,
     lastStatus: status,
     lastError: code,
-    nextAttemptAt: Date.now() + backoffDelayMs(attempts),
+    nextAttemptAt: Date.now() + delayMs,
+  });
+  emitSyncEvent({
+    kind: "backoff",
+    reportId: op.reportId,
+    type: op.type,
+    attempts,
+    delayMs,
+    status,
+    note: code,
   });
 }
 

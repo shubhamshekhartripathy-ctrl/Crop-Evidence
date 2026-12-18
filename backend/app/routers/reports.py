@@ -39,7 +39,13 @@ from ..db import get_db, insert_ignore
 from ..domain import compute_72h_status, to_utc
 from ..flood import evaluate_flood_signal
 from ..hashing import payload_hash_from_model, sha256_hex, tokens_equal
-from ..trust import dhash_from_bytes, district_flag, time_flag
+from ..trust import (
+    LOW_ENTROPY_FLAG,
+    dhash_from_bytes,
+    district_flag,
+    is_low_entropy_hash,
+    time_flag,
+)
 from ..models import (
     AuditAction,
     AuditActor,
@@ -342,6 +348,12 @@ async def upload_photo(
         trust_flags.update(
             district_flag(meta.location_lat, meta.location_lon, report.district)
         )
+        photo_dhash = dhash_from_bytes(data)
+        # Phase 6: flat frames (popcount <= 2 or >= 62) would collide with
+        # unrelated photos by construction - mark the photo informational
+        # (non-countable) so duplicate matching can skip it both sides.
+        if photo_dhash is not None and is_low_entropy_hash(photo_dhash):
+            trust_flags[LOW_ENTROPY_FLAG] = True
         db.add(
             Photo(
                 id=pid,
@@ -355,7 +367,7 @@ async def upload_photo(
                 capture_source=meta.capture_source.value,
                 client_sha256=meta.client_sha256.lower(),
                 server_sha256=server_sha,
-                dhash=dhash_from_bytes(data),
+                dhash=photo_dhash,
                 # Client-claimed EXIF instant; identical to captured_at today
                 # (the client only ever fills captured_at from EXIF - it
                 # never fabricates a device-clock value, D4).
@@ -510,6 +522,66 @@ def patch_intimation(
 
 # --------------------------------------------- DELETE (phase-4B tombstone)
 
+def redact_report_tx(db: Session, report_id: str, actor: AuditActor) -> tuple[bool, list[str]]:
+    """Phase-4B tombstone in ONE transaction; the row is (re-)locked HERE
+    with ``SELECT ... FOR UPDATE`` so callers may race each other safely
+    (phase 6: the purge loop re-locks candidates and skips ones another
+    actor already tombstoned - plan fix 3).
+
+    Sets ``deleted_at``, nulls PII + ``payload_hash`` (``upload_token_hash``
+    survives so the farmer's retry authenticates and then hits 410), deletes
+    photo rows and appends ``REPORT_REDACTED`` - commit. Returns
+    ``(redacted, storage_keys)``; when the report vanished or was
+    tombstoned concurrently it returns ``(False, [])`` with the lock
+    released and nothing written.
+    """
+    report = db.execute(
+        select(Report).where(Report.id == str(report_id)).with_for_update()
+    ).scalar_one_or_none()
+    if report is None or report.deleted_at is not None:
+        db.rollback()  # release the lock without touching anything
+        return False, []
+    report.deleted_at = datetime.now(timezone.utc)
+    report.farmer_name = None
+    report.phone = None
+    report.village = None
+    report.survey_number = None
+    report.insurance_application_no = None
+    report.docket_number = None
+    report.payload_hash = None  # upload_token_hash deliberately survives
+    storage_keys = list(
+        db.scalars(select(Photo.storage_key).where(Photo.report_id == str(report_id))).all()
+    )
+    db.execute(delete(Photo).where(Photo.report_id == str(report_id)))
+    append_audit(db, report, actor, AuditAction.REPORT_REDACTED, {})
+    db.commit()
+    return True, storage_keys
+
+
+def delete_photos_after_commit(
+    db: Session, storage, report_id: str, storage_keys: list[str]
+) -> dict:
+    """Post-commit file deletion (files are NOT transactional): each
+    failure lands in ``storage_cleanup_queue`` with an explicit
+    ``db.commit()`` so the work list outlives this request (D15).
+    Shared by the tombstone route and the phase-6 purge.
+    """
+    failed: list[tuple[str, str]] = []
+    for key in storage_keys:
+        try:
+            storage.delete_photo_bytes(key)
+        except Exception as exc:  # noqa: BLE001 - queue anything that throws
+            failed.append((key, str(exc)[:500]))
+    if failed:
+        for key, err in failed:
+            db.add(StorageCleanupQueue(storage_key=key, report_id=str(report_id), last_error=err))
+        db.commit()  # explicit: queue rows must outlive this request
+    return {
+        "photos_removed": len(storage_keys) - len(failed),
+        "queued_for_cleanup": len(failed),
+    }
+
+
 def retry_storage_cleanup(db: Session, storage=None) -> dict:
     """Retry queued storage deletions left behind by a tombstone cleanup.
 
@@ -585,40 +657,20 @@ def delete_report(
         report = load_report(db, rid, x_upload_token, for_update=True)
         actor = AuditActor.FARMER
 
-    # ---- transaction 1: the tombstone itself (row lock held) ----
-    report.deleted_at = datetime.now(timezone.utc)
-    report.farmer_name = None
-    report.phone = None
-    report.village = None
-    report.survey_number = None
-    report.insurance_application_no = None
-    report.docket_number = None
-    report.payload_hash = None  # upload_token_hash deliberately survives
-    storage_keys = list(
-        db.scalars(select(Photo.storage_key).where(Photo.report_id == rid)).all()
-    )
-    db.execute(delete(Photo).where(Photo.report_id == rid))
-    append_audit(db, report, actor, AuditAction.REPORT_REDACTED, {})
-    db.commit()
+    # ---- transaction 1: the tombstone itself (row locked, shared helper) ----
+    redacted, storage_keys = redact_report_tx(db, rid, actor)
+    if not redacted:
+        # Concurrent tombstone landed between our gate and the lock.
+        raise HTTPException(status_code=410, detail="Report was deleted")
 
     # ---- after commit: storage files (failures -> queue + explicit commit) ----
-    failed: list[tuple[str, str]] = []
-    for key in storage_keys:
-        try:
-            storage.delete_photo_bytes(key)
-        except Exception as exc:  # noqa: BLE001 - queue anything that throws
-            failed.append((key, str(exc)[:500]))
-    if failed:
-        for key, err in failed:
-            db.add(StorageCleanupQueue(storage_key=key, report_id=rid, last_error=err))
-        db.commit()  # explicit: queue rows must outlive this request
+    stats = delete_photos_after_commit(db, storage, rid, storage_keys)
 
     return JSONResponse(
         {
             "id": rid,
             "status": "deleted",
-            "photos_removed": len(storage_keys) - len(failed),
-            "queued_for_cleanup": len(failed),
+            **stats,
         },
         status_code=200,
     )

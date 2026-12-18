@@ -194,3 +194,63 @@ all files were written through persistent tool calls.
    (ReceiptOut/IntimationReceiptOut already do this via validators).
 7. Working from a cold sandbox: bash commands over ~120 s need `timeout` wrappers; long
    installs may need splitting.
+
+## 9. Real-device airplane-mode checklist (Phase 6)
+
+The E2E suite proves the offline→online chain in Chromium; this checklist
+proves it on real hardware before a demo. Expect every step to pass with no
+console errors and no data loss.
+
+### Android Chrome (primary target)
+
+1. **Install:** open the deployed frontend URL → browser menu → *Add to Home
+   screen* (install prompt appears because `manifest.webmanifest` + `sw.js`
+   are served — `verify-deploy.sh` checks both).
+2. **Prime the shell (online):** launch from the home icon once, let it load
+   fully (the service worker installs and precaches the app shell + fonts).
+   Confirm the home-screen launch works a second time with airplane mode ON —
+   it must open, not show a browser error page.
+3. **Airplane mode ON** (full radio off, not just Wi-Fi off).
+4. **Open → fill:** launch from the home icon. New report must open with the
+   SAMPLE event; form, consent and photo slots all usable offline.
+5. **Photo:** take/choose a photo. EXIF time + GPS land in the draft (open
+   the Evidence Packet later to see capture time/GPS rows).
+6. **Confirm & Send:** the report freezes and the packet shows **“Not yet
+   received by server”** — honest, not an error. Do NOT close the app yet.
+7. **Radio ON** (airplane mode off, any network). Within seconds the sync
+   wake-up fires (`online` event, backoff bypassed — D27): the packet flips
+   to the green receipt with server timestamp and the photo SHA-256.
+8. **Reopen later:** packet still shows the receipt; “Synced reports” lists
+   the report. Nothing re-uploads (idempotent by report id).
+
+### iOS Safari (add-to-home-screen caveats)
+
+- Share → *Add to Home Screen* runs the PWA in **standalone** mode; some
+  iOS versions keep it in a tab. Both are acceptable for the demo — what
+  matters is step 2 above works.
+- **Service-worker eviction:** iOS may evict an unused SW/storage pair under
+  storage pressure. If the offline shell fails to open after days of
+  disuse, open the app once online to re-register, then repeat steps 2–7.
+- `capture="environment"` opens the camera; backgrounding mid-capture can
+  drop the file picker result — re-pick the photo (draft survives).
+
+### Purge operations runbook (Phase 6, D25)
+
+- **Primary (production demo):** `deploy/purge_cron.sql` — run once in the
+  Supabase SQL editor after replacing `API_PUBLIC_URL` + `PURGE_SECRET`.
+  Schedule: daily 17:30 UTC (23:00 IST). Verify with
+  `SELECT * FROM cron.job WHERE jobname='crop-demo-purge';`.
+- **Fallback:** `.github/workflows/purge.yml` — daily + manual
+  `workflow_dispatch`, runs `python -m app.purge` with `secrets.DATABASE_URL`
+  and `DEMO_MODE=true`. **Caveat:** GitHub disables scheduled workflows after
+  60 days of repo inactivity — do not delete the pg_cron job because Actions
+  "looks fine" while the repo is quiet.
+- **Manual:** `cd backend && DATABASE_URL=… DEMO_MODE=true .venv/bin/python -m
+  app.purge` (add `--dry-run` to preview, `--hours 48` to widen the window,
+  `--force` to override the demo-mode refusal — exit code 2 = refused).
+- **Endpoint:** `curl -X POST "$API/api/v1/admin/purge" -H
+  "X-Purge-Secret: $PURGE_SECRET"` → 200 with purge counts; 403 if the
+  secret is unset (fail-closed), mismatched, or demo mode is off.
+- **What it touches:** non-seed reports whose `received_at` is older than
+  24 h (tombstone redaction, photo bytes, cleanup queue). Seed reports and
+  the SAMPLE flood layer are never touched; a second run is a no-op.

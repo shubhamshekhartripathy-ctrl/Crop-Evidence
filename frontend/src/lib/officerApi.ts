@@ -146,6 +146,8 @@ export interface PhotoTrustFlags {
   district_km?: number;
   district_far?: boolean;
   outside_odisha?: boolean;
+  /** Phase 6: near-flat dHash — informational only, never counted. */
+  low_entropy?: boolean;
 }
 
 export type FloodSignal =

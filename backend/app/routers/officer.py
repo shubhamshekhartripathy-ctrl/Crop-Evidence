@@ -45,7 +45,12 @@ from ..schemas import (
     TrustInfoOut,
 )
 from ..storage import get_storage
-from ..trust import haversine_km, is_countable_flag, hamming_hex
+from ..trust import (
+    haversine_km,
+    is_countable_flag,
+    is_low_entropy_hash,
+    hamming_hex,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["officer"])
 
@@ -143,8 +148,10 @@ def _duplicate_matches(
     reports, closest first, top 5. Tombstoned reports never surface (their
     photos were deleted with the tombstone anyway - belt and braces).
     DEMO_OFFICER sees report_id=None + masked=True (P5-6).
+    Low-entropy (flat-frame) hashes are skipped on BOTH sides (phase 6):
+    blank/black frames would otherwise cross-flag unrelated farmers.
     """
-    own = [p for p in photos if p.dhash]
+    own = [p for p in photos if p.dhash and not is_low_entropy_hash(p.dhash)]
     if not own:
         return []
     candidates = db.execute(
@@ -157,6 +164,7 @@ def _duplicate_matches(
         ),
         {"rid": report.id},
     ).all()
+    candidates = [row for row in candidates if not is_low_entropy_hash(row.dhash)]
     matches: list[DuplicateMatchOut] = []
     for p in own:
         for row in candidates:

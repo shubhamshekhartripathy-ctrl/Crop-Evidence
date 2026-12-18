@@ -10,7 +10,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from .config import settings
 from .middleware import request_id_middleware
-from .routers import auth, events, health, officer, reports, storage_local
+from .routers import admin, auth, events, health, officer, reports, storage_local
 from .storage import StorageError
 
 # One structured line per request (request_id from the middleware below).
@@ -47,6 +47,7 @@ app.include_router(health.router)
 app.include_router(events.router)
 # reports BEFORE officer: keeps GET /reports/summary ahead of /reports/{id}.
 app.include_router(reports.router)
+app.include_router(admin.router)
 app.include_router(officer.router)
 app.include_router(auth.router)
 app.include_router(storage_local.router)

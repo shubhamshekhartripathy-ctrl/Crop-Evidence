@@ -23,22 +23,24 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.alter_column(
-        "reports",
-        "docket_number",
-        type_=sa.String(64),
-        existing_nullable=True,
-        existing_type=sa.String(60),
-    )
+    # batch_alter_table: SQLite has no ALTER COLUMN TYPE (phase 6 E2E runs
+    # alembic on SQLite); on PostgreSQL it emits the same plain ALTERs.
+    with op.batch_alter_table("reports") as batch_op:
+        batch_op.alter_column(
+            "docket_number",
+            type_=sa.String(64),
+            existing_nullable=True,
+            existing_type=sa.String(60),
+        )
     op.create_index("ix_reports_submitted_at", "reports", ["submitted_at"])
 
 
 def downgrade() -> None:
     op.drop_index("ix_reports_submitted_at", table_name="reports")
-    op.alter_column(
-        "reports",
-        "docket_number",
-        type_=sa.String(60),
-        existing_nullable=True,
-        existing_type=sa.String(64),
-    )
+    with op.batch_alter_table("reports") as batch_op:
+        batch_op.alter_column(
+            "docket_number",
+            type_=sa.String(60),
+            existing_nullable=True,
+            existing_type=sa.String(64),
+        )

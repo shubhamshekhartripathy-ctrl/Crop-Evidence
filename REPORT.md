@@ -664,3 +664,82 @@ Recorded as **D17–D24 in `DECISIONS_AND_HISTORY.md`** (index spike outcome,
 TypeDecorator, Pillow-only dHash + phash drop, EXIF timezone policy, trust
 computation split + badge definition, flood precedence + first-submit-only +
 runtime seed, zones endpoint auth, EXPLAIN methodology).
+
+---
+
+# Phase 6 addendum (2026-12-18)
+
+## Verification (all gates green)
+
+| Gate | Result |
+|---|---|
+| Pytest vs SQLite | **116 passed, 1 skipped** (PG-only EXPLAIN) |
+| Pytest vs real PostGIS (PG 17 + PostGIS 3.5) | **117 passed** |
+| `alembic upgrade head` + `alembic check` (fresh PG DB, round-trip incl. downgrade→upgrade) | clean — "No new upgrade operations detected" |
+| `alembic upgrade head` on SQLite (new in Phase 6, D28) | full migration chain + round-trip green |
+| `tsc --noEmit` | clean |
+| Vitest | **93 passed, 1 skipped** (14 files) |
+| `npm run build` + `check-budgets.mjs` | **122.59 kB gzip** main (≤150) · **628.60 KiB** precache (≤650) |
+| `grep -cE "Officer\|leaflet\|Demo" dist/sw.js` | **0** |
+| Playwright E2E (chromium, `vite preview` + FastAPI on fresh SQLite) | **3 passed** |
+| `verify-deploy.sh` vs local preview+API | `EXPECT_DEMO=true` **10/10 PASS** · `EXPECT_DEMO=false` **7/7 PASS** |
+
+## E2E proof of the APP1 strip (byte level)
+
+The offline-sync spec drives the real product path, not a shortcut:
+
+1. SW active → offline → **reload** (shell + precached fonts must still work);
+2. fill the form offline, attach the programmatic EXIF JPEG
+   (`DateTimeOriginal 2026:02:01 10:00:00 +05:30`, GPS 19°48′36″N 85°49′48″E),
+   Confirm & Send while offline → packet honestly reports **“Not yet
+   received by server”**;
+3. reconnect → the D27 wake layer flushes the outbox immediately (backoff
+   bypassed) → green receipt, packet id/sha match;
+4. **DB proof:** `photos.captured_at = 2026-02-01 04:30:00` (UTC),   `location_lat/lon ≈ 19.81 / 85.83` — read straight from `/tmp/crop-e2e.db`;
+5. **byte proof:** fetch the stored photo through its HMAC signed URL →
+   starts with `FF D8` (SOI), **zero `FF E1` (APP1) segments**, no
+   `DateTimeOriginal` string anywhere in the bytes. The canvas re-encode
+   stripped every EXIF segment before upload; nothing EXIF-derived ever
+   leaves the device except the derived fields above.
+
+Officer smoke spec covers demo login → list (row matched by report-id
+prefix) → detail trust panel (flags, disclaimer, badge) → map flood overlay
+(polygons asserted as real Leaflet overlay-pane paths — react-leaflet's
+`<GeoJSON>` never appears in the DOM, only in the unit-test mock).
+
+## Incidents (Phase 6)
+
+1. **`playwright.config.ts` syntax error** — hand-concatenated shell strings
+   produced a stray quote. Fixed by building commands as
+   `["bash -c '", …, "'"].join("")` with a quote-free `python -c` payload.
+2. **Alembic on SQLite died at `CREATE EXTENSION postgis`** — migrations had
+   never been run on SQLite (tests use `create_all`). D28: dialect guard in
+   0001, `batch_alter_table` in 0002/0004, `Geography(...).with_variant(Text,
+   "sqlite")` + PG-only seed guard in 0005. PG path re-verified byte-identical.
+3. **Offline reload blank page** — the `?demo=1` toolbar chunk is excluded
+   from the SW precache on purpose (`globIgnores`), so the lazy import
+   failed offline and React unmounted. Fixed with `.catch()` fallbacks on
+   both lazy chunks (D26).
+4. **Wake-flake in Vitest** — boot-time `runSync()` collided with the
+   `online` flush under the in-memory `if (running) return` guard and dropped
+   it; replaced with a tail-promise serializer matching Web Locks semantics
+   (D27).
+5. **Seeding hit vite preview (405)** — the spec reused the page's baseURL
+   (static server answers POST with 405); seeding now talks to FastAPI
+   directly. Same class: officer detail lives at `GET /api/v1/reports/{id}`
+   (no `/officer` segment — the routers share paths with complementary
+   methods).
+6. **EXIF GPS fixture off-by-one** — builder used tags 2/3/4/5 instead of
+   the standard 1/2/3/4 the parser reads; `location_lat` came back NULL,
+   caught by the DB assertion. Fixture fixed (and `num: 3` rationals).
+7. **`/reports/summary` is demo-gated (404 outside demo)** — verify-deploy's
+   unconditional check failed the non-demo mode; expectation is now
+   mode-aware (200 vs 404), like demo-login itself.
+
+## Design decisions
+
+Recorded as **D25–D28 in `DECISIONS_AND_HISTORY.md`** (D6 closure:
+pg_cron+pg_net primary / GH fallback / SQL-redaction rejected, age column =
+`received_at`; demo activation = `?demo=1` alone + offline-degrading lazy
+chunks; sync auto-wake with never-dropped reconnect flush; E2E on SQLite with
+portable migrations).

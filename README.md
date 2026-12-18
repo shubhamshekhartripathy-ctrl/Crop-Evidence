@@ -34,8 +34,7 @@ native speaker before release.
 | 3 | Farmer experience: full i18n (en/hi/or, 183 keys), 72-hour guidance UI, helpline + intimation, consent v2, device wipe, Evidence Packet, subset fonts | **DONE (this tag)** |
 | 4 | Officer dashboard + privacy: JWT, filters, map, review, tombstone delete, audit chain, CSV, Supabase Storage (demo purge cron → Phase 6) | **DONE (4A + 4B)** |
 | 5 | Trust signals + flood layer: EXIF-before-canvas, dHash duplicates, advisory flags, PostGIS flood zones + signal, officer overlay | **DONE** |
-| 5 | Trust signals + flood layer (Sentinel-1 or synthetic SAMPLE DATA) | TODO |
-| 6 | Demo mode, Playwright offline→online, CI, airplane-mode test, this README finished with measured numbers only | TODO |
+| 6 | Demo mode (`?demo=1`), Playwright offline→online E2E (byte-level EXIF strip proof), 24h purge + schedulers, auto-wake sync, CI e2e job, airplane-mode checklist | **DONE** |
 
 **Cut order if short of time:** CSV export → audit chain → dHash → flood layer.
 **Never cut:** offline reliability, idempotency, privacy + consent, the "not an official
@@ -43,29 +42,41 @@ report" warning.
 
 ---
 
-## Tests & CI (Phase 2–4)
+## Tests & CI (Phase 2–6)
 
 Both backends are tested continuously — SQLite for speed, **real PostGIS** for truth:
 
 ```bash
 # Backend — SQLite (fast)
-cd backend && .venv/bin/python -m pytest -q          # 104 tests (+1 PG-only EXPLAIN skip)
+cd backend && .venv/bin/python -m pytest -q          # 116 tests (+1 PG-only EXPLAIN skip)
 
 # Backend — real PostGIS (conda-forge PG 17 + PostGIS 3.5 in this repo's setup)
 export DATABASE_URL="postgresql+psycopg://crop@localhost:5433/crop_evidence"
 export TEST_DATABASE_URL="$DATABASE_URL"
 .venv/bin/alembic upgrade head && .venv/bin/alembic check
-.venv/bin/python -m pytest -q                        # 105 tests (incl. EXPLAIN proof)
+.venv/bin/python -m pytest -q                        # 117 tests (incl. EXPLAIN proof)
 
 # Frontend
-cd frontend && npm test                              # Vitest + fake-indexeddb, 77 tests (+1 skip)
+cd frontend && npm test                              # Vitest + fake-indexeddb, 93 tests (+1 skip)
 npm run build
 node ../scripts/check-budgets.mjs                     # main JS < 150 kB gzip, precache < 650 KiB
-grep -cE "Officer|leaflet" dist/sw.js                 # must print 0 (officer/map never precached)
+grep -cE "Officer|leaflet|Demo" dist/sw.js            # must print 0 (officer/map/demo never precached)
+
+# Playwright E2E (chromium; webServers boot FastAPI on /tmp/crop-e2e.db + vite preview)
+npx playwright install chromium                       # once; browsers live OUTSIDE the repo
+npm run test:e2e                                      # 3 tests: offline→online proof, officer smoke, demo gate
+
+# Post-deploy smoke (demo or non-demo: EXPECT_DEMO=false flips the expectations)
+EXPECT_DEMO=true ./scripts/verify-deploy.sh <FRONTEND_URL> <API_URL>
 
 # Rebuild the 4 subset font files (needs fonttools + brotli, network)
 bash scripts/subset-fonts.sh                          # -> frontend/public/fonts/*.woff2
 ```
+
+CI (`.github/workflows/ci.yml`) runs three jobs: **backend** (PostGIS service:
+migrations + `alembic check` + both pytest suites), **frontend** (Vitest + budgets),
+**e2e** (setup-python + `pip install -r backend/requirements.txt` + chromium + the
+Playwright suite against its own SQLite file — no PostGIS needed there).
 
 ### Officer console env vars (Phase 4)
 
@@ -96,24 +107,68 @@ fonts — measured 417.58 → 614.26 KiB, decision D7 in `DECISIONS_AND_HISTORY.
 ## Architecture
 
 ```
-┌───────────────────────────────┐        ┌──────────────────────────────┐
-│  PWA (React+TS+Vite+Tailwind) │        │  FastAPI (Render free tier)  │
-│  ┌─────────────────────────┐  │  PUT   │  ┌────────────────────────┐  │
-│  │ Dexie/IndexedDB         │──┼───────►│  │ idempotent writes      │  │
-│  │  drafts • photos(blobs) │  │  X-    │  │ payload_hash freeze    │  │
-│  │  outbox • meta          │  │  Upload│  │ sha256 photo verify    │  │
-│  └─────────────────────────┘  │  Token │  └───────────┬────────────┘  │
-│  Service worker (Workbox)     │        │              │               │
-│   * precache app shell        │        │   SQLAlchemy │ psycopg       │
-│   * NetworkOnly /api/*        │        │              ▼               │
-└───────────────────────────────┘        │  Supabase Postgres+PostGIS   │
-        Vercel (static)                  │  (pooler:5432 — IPv4)        │
-                                         └──────────────────────────────┘
+  ┌──────────────────────────────────────┐            ┌───────────────────────────────────────┐
+  │ Farmer PWA (offline-first)           │            │ Officer Dashboard (lazy route+map)    │
+  │  React+TS+Vite+Tailwind · Dexie      │            │  JWT / demo login · filters · map     │
+  │   drafts · photo blobs · outbox      │            │  trust panel · audit chain · CSV      │
+  │  Service worker: precache shell+fonts│            └──────────────────┬────────────────────┘
+  │   NetworkOnly /api · OSM tiles       │                               │ Bearer JWT (60 min)
+  └───────────────┬──────────────────────┘                               │
+                  │ PUT /reports/{id} → photos → submit (outbox chain)   │
+                  │ X-Upload-Token · payload_hash freeze · sha256 verify │
+                  ▼                                                      ▼
+  ┌──────────────────────────────────────────────────────────────────────────────────────┐
+  │ FastAPI (Render free tier)  ·  idempotent writes · trust flags at upload · tombstone │
+  │  POST /admin/purge (X-Purge-Secret, fail-closed)  ← pg_cron+pg_net daily 23:00 IST   │
+  │  signed photo URLs (HMAC, 300 s) · rate limiter · X-Request-ID · demo gates          │
+  └───────────────┬──────────────────────────────────┬───────────────────────────────────┘
+                  │ SQLAlchemy + psycopg              │ save / delete / create_signed_url
+                  ▼                                  ▼
+  ┌──────────────────────────────┐    ┌──────────────────────────────────────────────┐
+  │ Supabase Postgres + PostGIS  │    │ Supabase Storage (private bucket)            │
+  │  reports · photos · audit    │    │  photo bytes · tombstone deletes via         │
+  │  flood_zones (GiST 500 m)    │    │  storage_cleanup_queue on failure            │
+  └──────────────────────────────┘    └──────────────────────────────────────────────┘
 ```
 
-Sync model: **outbox per report, ordered `create → photos`** (phase 2 adds
-`submit → intimation`). Triggers: app open, `online` event, 60 s timer, "Sync now".
-Server idempotency is the real guarantee; the outbox is best-effort scheduling.
+Sync model: **outbox per report, ordered `create → photos → submit → intimation`**.
+Triggers: app open, `online` event (immediate flush — pending backoff reset, D27),
+`visibilitychange`, one shared timer, "Sync now". Server idempotency is the real
+guarantee; the outbox is best-effort scheduling. E2E proves the full chain:
+offline EXIF report → packet honesty → reconnect auto-sync → DB `captured_at`/GPS
+proof → signed-URL bytes with **SOI present and zero APP1 segments** (canvas
+re-encode stripped the EXIF before upload).
+
+### Measured numbers (measured, not estimated — Phase 6, 2026-12-18)
+
+| Metric | Value |
+|---|---|
+| Main JS bundle | **122.59 kB gzip** (limit 150; Phase 5 was 121.83) |
+| Service-worker precache | 17 entries, **628.60 KiB** (limit 650; Phase 5 was 624.86) — DemoToolbar/Officer/leaflet chunks excluded |
+| `grep -cE "Officer\|leaflet\|Demo" dist/sw.js` | **0** |
+| Backend tests | **116 SQLite (+1 skip) / 117 PostGIS**; `alembic check` clean (no Phase 6 schema change) |
+| Frontend tests | **93 Vitest (+1 skip)**, 14 files |
+| Playwright E2E | **3 tests** (offline→online APP1 proof, officer smoke, `?demo=1` gate), chromium only |
+| Flood-zone query (EXPLAIN, 2 000 zones) | **2.426 ms** (GiST `ST_DWithin`, Phase 5 measurement, re-verified) |
+| Photo bytes in E2E | `SOI (ff d8)` present, **0 × `ff e1` (APP1)**, `DateTimeOriginal` absent — EXIF never leaves the device |
+| Zero-PII guarantees | officer list masked (demo), CSV `=+-@` prefixing, tombstone nulls + 410, audit hash chain, no localStorage secrets |
+
+### Honest caveats
+
+* **Locales:** Hindi and Odia strings are machine-drafted — **NEEDS NATIVE SPEAKER
+  REVIEW** before any real user sees them (marked in the locale files).
+* **Flood layer is synthetic `SAMPLE DATA`** (frozen polygons, `is_sample=true`);
+  the schema/`source` column is ready for a real Sentinel-1 import but none is wired.
+* **Render free tier cold starts:** first request after idle can take seconds; the
+  pg_net purge call uses a 60 s timeout for exactly this reason (idempotent, so a
+  missed day is harmless).
+* **Supabase free tier auto-pauses** after ~7 days of inactivity; the Render health
+  check pings the API but not Supabase — schedule a keep-alive or accept pauses.
+* **GitHub scheduled workflows stop after 60 days of repo inactivity** — that is
+  why `deploy/purge_cron.sql` (pg_cron + pg_net) is the primary purge scheduler and
+  `.github/workflows/purge.yml` is only the fallback (D25).
+* **Real-device testing:** see the airplane-mode checklist in
+  `SETUP_AND_EXECUTION.md` (Android Chrome + iOS Safari caveats).
 
 ---
 
@@ -274,16 +329,7 @@ cd frontend && npx vercel --prod      # set VITE_API_URL=https://<api>.onrender.
 14. Airplane-mode test on a real Android phone (iOS if available): open the app, fill the
     form, take a photo, send — everything queues; leave airplane mode; auto-sync completes.
 
-## Measured numbers (measured, not estimated — phase 6 moves this table up)
-
-| Metric | Value (2026-12-18, Phase 5) |
-|---|---|
-| Main JS bundle | **121.83 kB gzip** (limit 150; +1.06 kB = EXIF parser + wiring) |
-| Officer chunks (lazy, not precached) | OfficerShell 5.96 kB gz · OfficerMap 45.85 kB gz + 6.36 kB css |
-| Service-worker precache | 17 entries, **624.86 KiB** (limit 650); 0 `Officer\|leaflet` refs |
-| Backend tests | **104 SQLite / 105 PostGIS** (both green; 0005 round-trip + `alembic check` clean) |
-| Frontend tests | **77 tests** (11 files, +1 canvas skip) |
-| Photo compression target | ~300 kB JPEG (client-side, canvas) |
+(Measured numbers moved up — see “Measured numbers” under Architecture.)
 
 ## Privacy & security notes
 

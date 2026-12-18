@@ -83,7 +83,11 @@ def upgrade() -> None:
         sa.Column("is_sample", sa.Boolean(), nullable=False),
         sa.Column(
             "geom",
-            Geography(geometry_type="MULTIPOLYGON", srid=4326, spatial_index=False),
+            # SQLite (phase 6 E2E): plain TEXT - no PostGIS types there; the
+            # runtime GeoMultiPolygon decorator reads/writes GeoJSON.
+            Geography(
+                geometry_type="MULTIPOLYGON", srid=4326, spatial_index=False
+            ).with_variant(sa.Text(), "sqlite"),
             nullable=False,
         ),
         sa.ForeignKeyConstraint(["event_id"], ["events.id"]),
@@ -112,11 +116,13 @@ def upgrade() -> None:
     #    (the SQLite test suite) and re-seeds nothing here after first
     #    run. Coordinates: GeoJSON [lon, lat].
     conn = op.get_bind()
+    # PostGIS functions only - SQLite databases get their SAMPLE zones from
+    # the runtime ensure_sample_zones path (create_all / E2E startup seed).
     has_event = conn.execute(
         sa.text("SELECT 1 FROM events WHERE id = '1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b'")
     ).first()
     zone_count = conn.execute(sa.text("SELECT count(*) FROM flood_zones")).scalar()
-    if has_event and not zone_count:
+    if conn.dialect.name == "postgresql" and has_event and not zone_count:
         for name, geojson in _SAMPLE_ZONES:
             conn.execute(
                 sa.text(

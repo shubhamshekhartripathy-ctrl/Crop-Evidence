@@ -56,6 +56,26 @@ def _ramp_jpeg(reverse: bool = False) -> bytes:
     return buf.getvalue()
 
 
+def _structured_jpeg(offset: int = 0) -> bytes:
+    """Mid-entropy fixture (phase 6): triangle-wave stripes -> dHash
+    popcount ~32, i.e. NOT low-entropy. Solid colours hash to 0000... and
+    are now (correctly) excluded from duplicate matching, so cross-report
+    duplicate tests must use a structured image like this one."""
+    import io
+
+    from PIL import Image
+
+    img = Image.new("L", (64, 64))
+    px = img.load()
+    for y in range(64):
+        for x in range(64):
+            t = (x + offset) % 64
+            px[x, y] = t * 4 if t < 32 else (63 - t) * 4
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=95)
+    return buf.getvalue()
+
+
 def test_dhash_shape_and_determinism():
     a = _ramp_jpeg()
     b = _ramp_jpeg()
@@ -258,7 +278,7 @@ def test_cross_photo_distance_flag(client, token, payload, officer_headers, db_f
 
 def _two_reports_same_photo(client, token, payload):
     """Report A + report B both carry the identical JPEG bytes."""
-    img = tiny_jpeg_bytes((55, 66, 77))
+    img = _structured_jpeg()  # mid-entropy: genuine duplicate, not a flat frame
     rid_a = create_report(client, token, payload)
     res, _ = put_photo_meta(client, rid_a, token, img, kind="WIDE")
     assert res.status_code == 201
@@ -286,10 +306,10 @@ def test_duplicates_ignore_same_report_and_different_photos(
     client, token, payload, officer_headers
 ):
     # Same image on BOTH kinds of ONE report: not a cross-report duplicate.
-    # (Structured ramps: solid-colour JPEGs all hash to 0000... and would
-    # cross-match each other - dHash sees no gradient in a flat colour.)
+    # (Structured mid-entropy image: solid colours are excluded as
+    # low-entropy since phase 6, so they cannot prove same-report logic.)
     rid = create_report(client, token, payload)
-    img = _ramp_jpeg()
+    img = _structured_jpeg()
     res, _ = put_photo_meta(client, rid, token, img, kind="WIDE")
     assert res.status_code == 201
     res, _ = put_photo_meta(client, rid, token, img, kind="CLOSEUP")
@@ -297,9 +317,9 @@ def test_duplicates_ignore_same_report_and_different_photos(
     body = _detail(client, officer_headers, rid)
     assert body["trust"]["duplicates"] == []
 
-    # A genuinely different photo (reversed gradient) never matches.
+    # A genuinely different photo (phase-shifted pattern, Hamming >> 6) never matches.
     rid2 = create_report(client, token, {**payload, "phone": "9876500002"})
-    res, _ = put_photo_meta(client, rid2, token, _ramp_jpeg(reverse=True), kind="WIDE")
+    res, _ = put_photo_meta(client, rid2, token, _structured_jpeg(offset=24), kind="WIDE")
     assert res.status_code == 201
     body = _detail(client, officer_headers, rid2)
     assert body["trust"]["duplicates"] == []

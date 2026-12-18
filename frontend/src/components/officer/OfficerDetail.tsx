@@ -318,7 +318,12 @@ export default function OfficerDetail({ reportId, onBack, onDeleted }: Props) {
           {(() => {
             const flagged = detail.photos
               .map((p) => ({ p, f: p.trust_flags ?? {} }))
-              .filter(({ f }) => f.time || f.district_far || f.outside_odisha);
+              // low_entropy is phase-6 informational (non-countable): shown
+              // here, never incremented into trust_flag_count.
+              .filter(
+                ({ f }) =>
+                  f.time || f.district_far || f.outside_odisha || f.low_entropy,
+              );
             if (flagged.length === 0) {
               return (
                 <p className="text-xs text-gray-500" data-testid="trust-empty">
@@ -336,6 +341,7 @@ export default function OfficerDetail({ reportId, onBack, onDeleted }: Props) {
                     {f.time === "EXIF_MISSING" && ` — ${UI.flagTimeMissing}`}
                     {f.district_far && ` — ${UI.flagDistrictFar} (${f.district_km} km)`}
                     {f.outside_odisha && ` — ${UI.flagOutsideOdisha}`}
+                    {f.low_entropy && ` — ${UI.flagLowEntropy}`}
                   </li>
                 ))}
               </ul>

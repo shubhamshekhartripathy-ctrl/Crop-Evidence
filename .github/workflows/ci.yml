@@ -66,3 +66,42 @@ jobs:
       - name: Size budgets (main JS < 150 kB gzip, precache < 650 KiB)
         run: node scripts/check-budgets.mjs
         working-directory: .
+
+  e2e:
+    name: E2E (Playwright, chromium)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # The E2E webServer boots FastAPI + alembic against a fresh SQLite
+      # file, so the job needs Python and the backend requirements even
+      # though it never talks to PostGIS (decision D28).
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+      - name: Install backend dependencies (E2E API server)
+        run: pip install -r backend/requirements.txt
+        working-directory: .
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Install Playwright chromium
+        run: npx playwright install --with-deps chromium
+      # playwright.config.ts webServers build the demo bundle themselves
+      # (VITE_DEMO_MODE=true npm run build && vite preview) and migrate +
+      # seed /tmp/crop-e2e.db, so no separate build step is needed here.
+      - name: Run E2E suite
+        run: npm run test:e2e
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: frontend/playwright-report/
+          retention-days: 7

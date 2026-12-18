@@ -37,10 +37,14 @@ _TOMBSTONE_COLUMNS = (
 
 
 def upgrade() -> None:
-    for name, type_ in _TOMBSTONE_COLUMNS:
-        op.alter_column("reports", name, existing_type=type_, nullable=True)
+    # batch_alter_table: SQLite cannot ALTER COLUMN (phase 6 E2E runs
+    # alembic on SQLite); on PostgreSQL these are the same plain ALTERs.
+    with op.batch_alter_table("reports") as batch_op:
+        for name, type_ in _TOMBSTONE_COLUMNS:
+            batch_op.alter_column(name, existing_type=type_, nullable=True)
 
 
 def downgrade() -> None:
-    for name, type_ in reversed(_TOMBSTONE_COLUMNS):
-        op.alter_column("reports", name, existing_type=type_, nullable=False)
+    with op.batch_alter_table("reports") as batch_op:
+        for name, type_ in reversed(_TOMBSTONE_COLUMNS):
+            batch_op.alter_column(name, existing_type=type_, nullable=False)

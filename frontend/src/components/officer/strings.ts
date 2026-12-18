@@ -80,6 +80,8 @@ export const UI = {
   flagTimeMissing: "No EXIF timestamp (common — budget phones and WhatsApp strip EXIF)",
   flagDistrictFar: "Photo GPS is far from the claimed district",
   flagOutsideOdisha: "Photo GPS falls outside Odisha",
+  flagLowEntropy:
+    "Near-uniform image (blank or washed-out frame) — informational only, never counted and skipped on both sides of duplicate matching",
   crossPhotoFlag: (km: number) => `Photos are ${km} km apart (flag over 2 km)`,
   crossPhotoOk: (km: number) => `Photos within ${km} km of each other`,
   duplicatesTitle: "Possible duplicate photos",

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { db, type DraftRow, type PhotoRow } from "../db";
+import { onSyncState } from "../lib/sync";
 import { useI18n } from "../lib/i18n";
 import en from "../i18n/en.json";
 import {
@@ -49,18 +50,28 @@ export default function EvidencePacket({ reportId }: { reportId: string }) {
 
   useEffect(() => {
     let alive = true;
-    void db.drafts.get(reportId).then((d) => {
-      if (!alive) return;
-      if (!d) setMissing(true);
-      else setDraft(d);
+    const reload = () => {
+      void db.drafts.get(reportId).then((d) => {
+        if (!alive) return;
+        if (!d) setMissing(true);
+        else setDraft(d);
+      });
+      void db.photos
+        .where("reportId")
+        .equals(reportId)
+        .toArray()
+        .then((p) => alive && setPhotos(p));
+    };
+    reload();
+    // Phase 6: when an outbox flush finishes (e.g. reconnect delivered the
+    // receipt), re-read the draft so the packet flips from "Not yet
+    // received" to the server receipt without a manual reload.
+    const off = onSyncState((st) => {
+      if (st.phase === "idle") reload();
     });
-    void db.photos
-      .where("reportId")
-      .equals(reportId)
-      .toArray()
-      .then((p) => alive && setPhotos(p));
     return () => {
       alive = false;
+      off();
     };
   }, [reportId]);
 

@@ -5,7 +5,14 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, type OutboxRow, type PhotoKind } from "../db";
-import { backoffDelayMs, runSync } from "./sync";
+import {
+  backoffDelayMs,
+  installSyncWakeup,
+  onSyncEvent,
+  pendingWakeDelayMs,
+  runSync,
+  type SyncEvent,
+} from "./sync";
 
 // ---------- stub fetch ----------
 
@@ -397,5 +404,85 @@ describe("sync chain", () => {
     expect(draft?.receipt).toEqual(RECEIPT("r1", 1)); // receipt never lost
     expect(draft?.state).toBe("synced");
     expect(await db.outbox.where("done").equals(0).count()).toBe(0);
+  });
+});
+
+
+// ---------- phase 6: wake-up layer (D27) + demo event bus ----------
+
+describe("phase 6 wake-up (D27)", () => {
+  it("runSync({ignoreBackoff:true}) flushes an op waiting on backoff", async () => {
+    await seedDraft();
+    await enqueue([
+      { type: "create", nextAttemptAt: Date.now() + 60_000, attempts: 1 },
+    ]);
+    stubFetch([
+      { match: (u) => u.includes("/reports/"), respond: () => json({ status: "created" }, 201) },
+    ]);
+
+    await runSync(); // not due -> untouched
+    let [op] = await db.outbox.toArray();
+    expect(op.done).toBe(0);
+
+    await runSync({ ignoreBackoff: true }); // reconnect semantics
+    [op] = await db.outbox.toArray();
+    expect(op.done).toBe(1);
+  });
+
+  it("the `online` event resets backoff and flushes immediately", async () => {
+    // node test env: minimal window/document EventTargets for the wake layer
+    const win = new EventTarget();
+    const doc = new EventTarget();
+    Object.defineProperty(doc, "visibilityState", { value: "visible", configurable: true });
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("document", doc);
+    installSyncWakeup(); // idempotent (main.tsx also calls it)
+    await seedDraft();
+    await enqueue([
+      { type: "create", nextAttemptAt: Date.now() + 60_000, attempts: 3 },
+    ]);
+    stubFetch([
+      { match: (u) => u.includes("/reports/"), respond: () => json({ status: "created" }, 201) },
+    ]);
+
+    win.dispatchEvent(new Event("online"));
+    await vi.waitFor(async () => {
+      const [op] = await db.outbox.toArray();
+      expect(op.done).toBe(1);
+    });
+  });
+
+  it("pendingWakeDelayMs reports the earliest wait (or null when idle)", async () => {
+    expect(await pendingWakeDelayMs()).toBeNull();
+    await seedDraft();
+    await enqueue([{ type: "create", nextAttemptAt: Date.now() + 30_000 }]);
+    const delay = await pendingWakeDelayMs();
+    expect(delay).not.toBeNull();
+    expect(delay!).toBeGreaterThan(25_000);
+    expect(delay!).toBeLessThanOrEqual(30_000);
+    await db.outbox.where("done").equals(0).modify({ nextAttemptAt: Date.now() - 1000 });
+    expect(await pendingWakeDelayMs()).toBe(0);
+  });
+
+  it("emits running/stage/status/idle events to subscribers only while listened", async () => {
+    await seedDraft();
+    await enqueue([{ type: "create" }]);
+    stubFetch([
+      { match: (u) => u.includes("/reports/"), respond: () => json({ status: "created" }, 201) },
+    ]);
+
+    const events: SyncEvent[] = [];
+    const off = onSyncEvent((e) => events.push(e));
+    await runSync();
+    off();
+
+    const kinds = events.map((e) => e.kind);
+    expect(kinds).toContain("running");
+    expect(kinds).toContain("stage");
+    expect(kinds).toContain("status");
+    expect(kinds).toContain("idle");
+    const status = events.find((e) => e.kind === "status");
+    expect(status?.status).toBe(201);
+    expect(status?.type).toBe("create");
   });
 });

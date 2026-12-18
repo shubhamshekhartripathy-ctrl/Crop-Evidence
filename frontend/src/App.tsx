@@ -12,7 +12,23 @@ import { LOCALE_LABELS, useI18n, type Locale } from "./lib/i18n";
 
 // Officer console is a separate chunk: it (and any map code it pulls in)
 // never lands in the farmer's main bundle or the 650 KiB precache budget.
-const OfficerShell = lazy(() => import("./components/officer/OfficerShell"));
+const OfficerShell = lazy(() =>
+  import("./components/officer/OfficerShell").catch(() => ({
+    // Offline reload: the chunk is excluded from the SW precache on
+    // purpose (globIgnores) - render nothing instead of crashing React.
+    default: () => <></>,
+  })),
+);
+
+// Demo toolbar (phase 6): only mounts with ?demo=1, and only as its own
+// chunk - workbox.globIgnores keeps it (and any Demo* css) out of the
+// farmer's precache budget entirely (four-way isolation, D14 pattern).
+const DemoToolbar = lazy(() =>
+  import("./components/demo/DemoToolbar").catch(() => ({
+    // Same offline-degradation rule as OfficerShell (see above).
+    default: () => <></>,
+  })),
+);
 
 export default function App() {
   const { t, locale, setLocale } = useI18n();
@@ -74,6 +90,10 @@ export default function App() {
     );
   }
 
+  const demoOn =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("demo") === "1";
+
   return (
     <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-white">
       <DemoBanner />
@@ -109,6 +129,12 @@ export default function App() {
       <footer className="sticky bottom-0 border-t border-gray-200 bg-white px-4 py-2">
         <StatusPill />
       </footer>
+
+      {demoOn && (
+        <Suspense fallback={null}>
+          <DemoToolbar />
+        </Suspense>
+      )}
     </div>
   );
 }

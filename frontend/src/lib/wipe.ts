@@ -9,6 +9,7 @@
  * silently break the offline app shell after the first update.
  */
 import { db } from "../db";
+import { clearLastRequest } from "./api";
 
 export interface UnsyncedSummary {
   /** Drafts with no server receipt — wiping them loses them forever. */
@@ -54,6 +55,7 @@ export async function wipeLocalData(): Promise<WipeResult> {
     db.outbox.clear(),
     db.meta.clear(),
   ]);
+  clearLastRequest(); // demo Duplicate Resend slot - in-memory only, never persisted
 
   if (typeof localStorage !== "undefined") {
     localStorage.clear();

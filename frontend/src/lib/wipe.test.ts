@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db, type Receipt } from "../db";
 import { detectUnsynced, wipeLocalData } from "./wipe";
+import { getLastRequest, putReport } from "./api";
 
 /** localStorage / caches are not present in the node test environment —
  *  polyfilled here so wipe.ts runs against observable fakes. */
@@ -140,5 +141,20 @@ describe("wipeLocalData", () => {
       "workbox-precache-v2-def456",
     ]);
     expect(remaining.every((k) => k.startsWith("workbox-precache"))).toBe(true);
+  });
+});
+
+
+describe("phase 6 lastRequest hygiene (fix 4)", () => {
+  it("wipeLocalData clears the in-memory Duplicate Resend slot", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 201 })),
+    );
+    await putReport("r-demo", "tok", { farmer_name: "X" });
+    expect(getLastRequest()).not.toBeNull();
+
+    await wipeLocalData();
+    expect(getLastRequest()).toBeNull();
   });
 });

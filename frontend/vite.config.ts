@@ -37,9 +37,10 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
-        // Officer route + map chunks (js AND css) are online-only tools:
-        // keep them out of the farmer's 650 KiB precache budget entirely.
-        globIgnores: ["**/Officer*", "**/leaflet*"],
+        // Officer route + map chunks (js AND css) and the ?demo=1 toolbar
+        // are online-only / reviewer-only tools: keep them out of the
+        // farmer's 650 KiB precache budget entirely (phase 6: +Demo*).
+        globIgnores: ["**/Officer*", "**/leaflet*", "**/Demo*"],
         navigateFallback: "index.html",
         cleanupOutdatedCaches: true,
         runtimeCaching: [
@@ -68,6 +69,16 @@ export default defineConfig({
     port: 5173,
     proxy: {
       // Dev convenience: same-origin /api/* goes to the local FastAPI.
+      "/api": {
+        target: "http://localhost:8000",
+        changeOrigin: true,
+      },
+    },
+  },
+  preview: {
+    // Phase 6 E2E runs against the BUILT bundle (real Workbox SW) - the
+    // preview server needs the same /api proxy the dev server has.
+    proxy: {
       "/api": {
         target: "http://localhost:8000",
         changeOrigin: true,
