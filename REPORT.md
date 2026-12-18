@@ -531,3 +531,136 @@ build report + apply manifest in the workspace.
 Recorded as **D8–D16 in `DECISIONS_AND_HISTORY.md`** (masking resolution, demo status
 updates, `seq` ordering, auth-then-410 gate order, 0004, CSV pre-quoting, budget
 isolation, post-commit storage deletes, Supabase sign contract).
+
+
+---
+
+# Phase 5 addendum — Trust Signals & Flood Layer (2026-12-18)
+
+## What shipped
+
+* **EXIF before canvas** — `frontend/src/lib/exif.ts` (dependency-free JPEG
+  APP1/TIFF walker): `DateTimeOriginal` 0x9003 + `OffsetTimeOriginal` 0x9011
+  (0x9010 fallback), GPS IFD DMS→decimal. `ReportForm.onPick` parses the RAW
+  file **before** `compressImage`; values flow into the existing
+  `PhotoRow.capturedAt/lat/lon` → `sync.ts` form fields (upload contract
+  untouched). EXIF absent → fields stay undefined — the device clock is never
+  used (D4). Privacy: canvas re-encode strips every APP1 segment
+  (`hasApp1Segment` detector + skipIf browser test); coordinates live only in
+  DB columns under server-side masking.
+* **dHash duplicates** — `app/trust.py` pure Pillow (no `imagehash`/numpy —
+  D19): 9×8 LANCZOS grayscale → 64 adjacent-bit compares → 16 hex, computed
+  server-side at `PUT …/photos/{id}` into `photos.dhash` (migration `0005`,
+  indexed; the never-used `phash` placeholder is dropped). Detail exposes
+  matches with Hamming ≤ 6 against non-deleted photos of OTHER reports
+  (top 5, signed thumbs, tombstones excluded); DEMO sees
+  `report_id: null + masked: true`.
+* **Advisory trust signals** — stored at upload (`time`: BEFORE/LATE within a
+  15-min skew grace, MISSING informational; `district_far` >100 km from the
+  claimed centroid; `outside_odisha`), computed at detail read (cross-photo
+  Haversine > 2 km; duplicates). List rows carry `trust_flag_count`
+  (countable flags only — EXIF_MISSING never counts). UI copy is explicitly
+  non-punitive: advisory-only, no auto-reject, no score, every flag paired
+  with legitimate reasons (EXIF stripping, travel, GPS drift, clock skew).
+* **Flood layer** — `flood_zones` (event FK, name, source, is_sample,
+  `geom` = PostGIS `geography(MULTIPOLYGON,4326)` / GeoJSON TEXT on SQLite,
+  plain-column GiST index in model + migration). Five SAMPLE Odisha polygons
+  (Mahanadi delta, Puri, Kendrapara-Jagatsinghpur, Balasore, Brahmani) —
+  frozen in migration `0005` + idempotent runtime `ensure_sample_zones`
+  (count-guarded; called from `/events/active` and the zones endpoint).
+  **`flood_signal` at first submit**, strictly the report's own `event_id`:
+  `NO_FLOOD_LAYER` (layer absence first) → `NO_GPS` → per-photo
+  `ST_Intersects`/`ST_DWithin(…,500)` on geography → any-inside > any-near >
+  outside. SQLite evaluates with pure-Python ray casting + local
+  equirectangular distance — same fixtures, same signals, both dialects.
+* **Officer UI** — `GET /api/v1/events/{id}/flood-zones` (`require_officer`,
+  DEMO allowed; `ST_Multi(ST_SimplifyPreserveTopology(geom, 0.001))`,
+  `is_sample` metadata + the never-counts-against note); `OfficerMap`
+  toggleable translucent `<GeoJSON>` overlay + `SAMPLE DATA` badge + seed
+  event fallback; `OfficerDetail` trust panel, flood row (OUTSIDE note),
+  side-by-side duplicate cards; dashboard `⚑n` badge; **Phase-4B note #1
+  fixed**: while the Map tab is open the dashboard fetches
+  `page_size=100` with the current filters (table keeps its own 20/page).
+
+## Index spike trail (user-authorized F1 → F2 → F3)
+
+| Step | What ran | Verdict |
+|---|---|---|
+| **F1** | Expression index `… USING gist (geom::geography)` declared in the model | **Dead on arrival**: SQLite `create_all` rejects `::` (`unrecognized token`); geoalchemy2's default `Geometry` ALSO crashes plain SQLite (SpatiaLite `RecoverGeometryColumn` hooks) → solved with the `GeoMultiPolygon` TypeDecorator (TEXT on SQLite, real type on PG) |
+| **F2** | Same expression index in migration `0005` only, raw `op.execute` DDL (with double parens — PG requires `((expr))`) | Applies and round-trips, **but `alembic check` fails**: `Detected removed index 'ix_flood_zones_geom_geography'` — models cannot portably declare expression indexes, so autogenerate always sees the DB index as "missing from the model" |
+| **F3 (chosen)** | Column becomes `geography(MULTIPOLYGON,4326)`; **plain-column** GiST index declared in BOTH model and migration | **`alembic check` → "No new upgrade operations detected"**; identical `ST_DWithin`/`ST_Intersects` semantics (no cast needed — the column IS geography); spike recorded as D17 |
+
+## EXPLAIN proof (real PostGIS 3.5 / PG 17 on :5433)
+
+Methodology (fix P5-5.2): a handful of rows lets the planner prefer a
+seq/btree scan — which proves nothing. The test seeds **2000 zones** (a
+realistic Sentinel-1 tiling size), runs `ANALYZE`, and asserts the
+production-shaped band query (event_id + `ST_DWithin` on geography) picks
+the GiST index **without any `enable_seqscan` tricks**. Captured plan:
+
+```
+Index Scan using ix_flood_zones_geom_geography on flood_zones z  (cost=0.27..20.79 rows=1 width=37) (actual time=0.030..0.031 rows=1 loops=1)
+  Index Cond: (geom && _st_expand('0101000020E61000009A999999997955406666666666E63340'::geography, '500'::double precision))
+  Filter: (((event_id)::text = '1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b'::text) AND st_dwithin(geom, '0101000020E61000009A999999997955406666666666E63340'::geography, '500'::double precision, true))
+  Buffers: shared hit=3
+Planning:
+  Buffers: shared hit=44
+Planning Time: 0.282 ms
+Execution Time: 0.040 ms```
+
+(`Index Scan using ix_flood_zones_geom_geography` + `geom && _st_expand(...)`
+band condition; written to `/tmp/pg_explain_phase5.txt` by the test.)
+
+## Verification (2026-12-18, final run)
+
+| Check | Result |
+|---|---|
+| Backend SQLite | **104 passed, 1 skipped** (76 baseline + 28 phase 5; EXPLAIN is PG-only) |
+| Backend PostGIS | **105 passed** (same suite + EXPLAIN proof) |
+| Migration `0005` | upgrade → downgrade → upgrade round-trip clean; `alembic check` → **"No new upgrade operations detected"** |
+| Schema verified (psql) | `photos.dhash` present, `phash` gone, `flood_zones.geom` = geography, `ix_flood_zones_geom_geography` = `USING gist (geom)`, 5 SAMPLE rows seeded |
+| `tsc --noEmit` | clean |
+| Vitest | **77 passed, 1 skipped** (11 files; +20 phase 5; skip = canvas-strip test, jsdom has no canvas) |
+| Budgets | **BUDGET OK** — main JS **121.83 kB gzip** (+1.06 kB), precache **624.86 KiB** (+3.74 KiB, 17 files) |
+| Officer/map out of SW | `grep -cE "Officer\|leaflet" dist/sw.js` → **0** |
+
+## Bugs & incidents found in Phase 5 (and fixed)
+
+1. **geoalchemy2 vs plain SQLite**: global `Table after_create` hooks call
+   SpatiaLite's `RecoverGeometryColumn` for any `Geometry` column →
+   `create_all` crashes in tests. Fix: `GeoMultiPolygon` TypeDecorator
+   (hooks skip it via `load_dialect_impl`).
+2. **Expression-index DDL**: `op.create_index` quotes `sa.text(...)` as an
+   identifier (`"geom::geography"` → syntax error); raw DDL then needs
+   **double** parens (`((geom::geography))`); and even a correct F2 index
+   fails `alembic check` → F3 (above).
+3. **SQL_ASCII cluster** (sandbox initdb without `-E UTF8`) made psycopg
+   return `version()` as **bytes** → SQLAlchemy `re.match(str, bytes)`
+   TypeError on every PG connect. Fix: re-initdb `-E UTF8`.
+4. **`ST_SimplifyPreserveTopology` collapsed a single-part MULTIPOLYGON to
+   POLYGON** on the read path → wrapped in `ST_Multi(...)` so the GeoJSON
+   type is stable.
+5. **EXIF parser off-by-6**: the `Exif  ` signature was checked at the
+   TIFF offset instead of the APP1 payload start → every parse returned
+   null; caught by the first fixture test.
+6. **dHash test premise wrong**: solid-colour JPEGs all hash to `0000…`
+   (no gradient to compare) — "different solids" matched each other; tests
+   now use structured grayscale ramps (a real finding: flat images are
+   mutual near-duplicates by construction).
+7. **`ST_GeomFromGeoJSON(:g)::geography))`** — one stray paren from a
+   scripted replace → syntax error on every PG insert (caught by the first
+   PG run of the new suite).
+8. **EXPLAIN planner trap (user fix P5-5.2)**: with 5 rows the planner
+   chose the `event_id` btree even with `enable_seqscan=off` — fixed by
+   seeding 2000 zones + ANALYZE so GiST wins naturally.
+9. **Pillow `Image.getdata` deprecation** → `tobytes()` (byte-identical for
+   mode `L`).
+10. **Test-isolation**: `flood_zones` added to the PG `TRUNCATE` list in
+    `conftest._clean_tables` (fix P5-5.4).
+
+## Design decisions
+
+Recorded as **D17–D24 in `DECISIONS_AND_HISTORY.md`** (index spike outcome,
+TypeDecorator, Pillow-only dHash + phash drop, EXIF timezone policy, trust
+computation split + badge definition, flood precedence + first-submit-only +
+runtime seed, zones endpoint auth, EXPLAIN methodology).

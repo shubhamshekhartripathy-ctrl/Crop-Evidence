@@ -28,12 +28,56 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
+    TypeDecorator,
     UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
+
+
+# ------------------------------------------------------- phase 5: geometry
+
+
+class GeoMultiPolygon(TypeDecorator):
+    """Flood-zone geometry: PostGIS ``geography(MULTIPOLYGON, 4326)`` on
+    PostgreSQL, plain TEXT (GeoJSON) on SQLite.
+
+    Why a TypeDecorator instead of geoalchemy2's ``Geometry`` directly:
+    geoalchemy2 registers global ``Table after_create`` hooks that call the
+    SpatiaLite function ``RecoverGeometryColumn`` for every ``Geometry``
+    column on ANY SQLite dialect - plain SQLite has no such function, so
+    ``Base.metadata.create_all`` (the test suite) would crash. The decorator
+    presents ``Text`` to SQLite (hooks check ``isinstance`` /
+    ``load_dialect_impl`` and skip it) and the real geography type to
+    PostgreSQL, so alembic's type reflection still matches the model.
+
+    Column choice (spike outcome, DECISIONS D17): ``geography`` (F3), not
+    ``geometry`` + a ``(geom::geography)`` expression index (F2). F2 was
+    executed first and blocked by ``alembic check``: the expression index
+    exists only in the migration (SQLAlchemy models cannot portably declare
+    expression indexes - SQLite ``create_all`` rejects ``::``), so
+    autogenerate flags it as an index the model is missing. A plain-column
+    GiST index on ``geography`` lives in BOTH model and migration, gives
+    identical ``ST_DWithin``/``ST_Intersects`` semantics, and keeps
+    ``alembic check`` clean. The column is never read or written through
+    the ORM: all zone SQL lives in ``app/flood.py`` (raw, dialect-branched).
+    """
+
+    impl = Text
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Dialect):
+        if dialect.name == "postgresql":
+            from geoalchemy2 import Geography
+
+            return dialect.type_descriptor(
+                Geography("MULTIPOLYGON", srid=4326, spatial_index=False)
+            )
+        return dialect.type_descriptor(Text())
 
 
 # ---------------------------------------------------------------- categories
@@ -166,6 +210,7 @@ class Photo(Base):
     __table_args__ = (
         UniqueConstraint("report_id", "kind", name="uq_photos_report_kind"),
         Index("ix_photos_report_id", "report_id"),
+        Index("ix_photos_dhash", "dhash"),  # phase 5 duplicate detection
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)  # client UUID
@@ -187,7 +232,10 @@ class Photo(Base):
 
     client_sha256: Mapped[str] = mapped_column(String(64))
     server_sha256: Mapped[str] = mapped_column(String(64))
-    phash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # phase 5
+    # Phase 5: 16-hex dHash (64-bit, Pillow) computed server-side at upload;
+    # nullable because undecodable uploads can never produce one. Replaces the
+    # never-populated `phash` placeholder (dropped in migration 0005, P5-1).
+    dhash: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     trust_flags: Mapped[dict] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"), default=dict
@@ -237,3 +285,31 @@ class StorageCleanupQueue(Base):
     done: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class FloodZone(Base):
+    """Flood extent polygon bound to an event (phase 5).
+
+    ``geom`` is PostGIS ``Geometry(MULTIPOLYGON, 4326)`` on PostgreSQL and a
+    GeoJSON TEXT column on SQLite (see GeoMultiPolygon). Sample layers carry
+    ``source="SAMPLE_DATA"`` + ``is_sample=True``; a future Sentinel-1 import
+    writes ``source="SENTINEL1"`` + ``is_sample=False`` through the same
+    shape. Never accessed via the ORM - all SQL is in app/flood.py.
+    """
+
+    __tablename__ = "flood_zones"
+    # Inline unnamed FK (no name) - matches migrations 0001/0003 style so
+    # `alembic check` never flags an FK-name divergence. The GiST index is a
+    # PLAIN column index (F3) declared here AND in migration 0005 - parity
+    # is what keeps `alembic check` green (see GeoMultiPolygon docstring).
+    __table_args__ = (
+        Index("ix_flood_zones_event_id", "event_id"),
+        Index("ix_flood_zones_geom_geography", "geom", postgresql_using="gist"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    event_id: Mapped[str] = mapped_column(ForeignKey("events.id"))
+    name: Mapped[str] = mapped_column(String(120))
+    source: Mapped[str] = mapped_column(String(32))  # SAMPLE_DATA | SENTINEL1 | ...
+    is_sample: Mapped[bool] = mapped_column(Boolean, default=True)
+    geom = mapped_column(GeoMultiPolygon(), nullable=False)

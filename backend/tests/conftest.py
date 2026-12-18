@@ -69,7 +69,7 @@ def _clean_tables(engine) -> None:
             conn.execute(
                 text(
                     "TRUNCATE TABLE audit_events, photos, reports, "
-                    "storage_cleanup_queue RESTART IDENTITY CASCADE"
+                    "storage_cleanup_queue, flood_zones RESTART IDENTITY CASCADE"
                 )
             )
         else:  # sqlite - per-test file database is already empty

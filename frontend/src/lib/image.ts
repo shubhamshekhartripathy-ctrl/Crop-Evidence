@@ -31,10 +31,15 @@ export async function compressImage(file: Blob, targetBytes = TARGET_BYTES): Pro
 }
 
 /**
- * Minimal EXIF DateTimeOriginal reader (phase 5 will fold this into trust
- * signals). Returns null when absent - "capture time unknown".
+ * Phase 5 seam (was a TODO stub): read EXIF capture time from the RAW file
+ * BEFORE `compressImage` strips every APP1 segment through the canvas.
+ * Returns null when EXIF is absent or unreadable - the device clock is
+ * never substituted (D4). Full result (GPS + tz policy) via `parseExif`.
  */
-export function readExifCapturedAt(_file: Blob): string | null {
-  // TODO(phase 5): parse JPEG APP1 before compression; see spec section 6.6.
-  return null;
+export async function readExifCapturedAt(file: Blob): Promise<string | null> {
+  const { parseExif } = await import("./exif");
+  return (await parseExif(file))?.capturedAt ?? null;
 }
+
+/** Re-exported for the privacy tests (canvas re-encode must drop APP1). */
+export { hasApp1Segment } from "./exif";

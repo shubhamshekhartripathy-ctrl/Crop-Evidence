@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { CROP_TYPES, ODISHA_DISTRICTS } from "../data/districts";
 import { db, type PhotoKind, type PhotoRow } from "../db";
 import { compressImage } from "../lib/image";
+import { parseExif, type ExifResult } from "../lib/exif";
 import { sha256Hex, newClientId, newUploadToken } from "../lib/crypto";
 import { CONSENT_VERSION } from "../lib/constants";
 import { getActiveEvent, type ActiveEvent } from "../lib/events";
@@ -61,6 +62,9 @@ export default function ReportForm() {
   // Photo ids are stable per slot once assigned (D1: content may change until
   // Confirm & Send; after freeze only the fixed photo_ids are ever retried).
   const photoIds = useRef<Partial<Record<PhotoKind, string>>>({});
+  // Phase 5: EXIF captured BEFORE canvas compression strips it; attached
+  // to the outbox PhotoRow at persistDraft (sync.ts already uploads it).
+  const exifRef = useRef<Partial<Record<PhotoKind, ExifResult | null>>>({});
 
   useEffect(() => {
     void getActiveEvent().then(setEvent);
@@ -74,6 +78,11 @@ export default function ReportForm() {
     setBusy(true);
     setMessage(null);
     try {
+      // Phase 5: EXIF first - compressImage re-encodes through a canvas,
+      // which strips every APP1 segment. capturedAt/lat/lon come ONLY from
+      // EXIF here; when absent they stay undefined (never device clock, D4).
+      const exif = await parseExif(file);
+      exifRef.current[kind] = exif;
       const blob = await compressImage(file);
       const sha = await sha256Hex(blob);
       setPhotos((prev) => {
@@ -97,6 +106,7 @@ export default function ReportForm() {
       return next;
     });
     delete photoIds.current[kind];
+    delete exifRef.current[kind];
   }
 
   function buildPayload(): Record<string, unknown> {
@@ -161,6 +171,7 @@ export default function ReportForm() {
         if (!p) continue;
         const id = photoIds.current[kind]!;
         keep.add(id);
+        const exif = exifRef.current[kind];
         await db.photos.put({
           id,
           reportId: ids.current.id,
@@ -169,6 +180,13 @@ export default function ReportForm() {
           clientSha256: p.sha,
           captureSource,
           state: "pending",
+          // EXIF-only values: absent EXIF leaves these undefined (D4 - the
+          // device clock is never used to fill them in).
+          ...(exif?.capturedAt
+            ? { capturedAt: exif.capturedAt, exifCapturedAt: exif.capturedAt }
+            : {}),
+          ...(exif?.lat != null ? { lat: exif.lat } : {}),
+          ...(exif?.lon != null ? { lon: exif.lon } : {}),
         } satisfies PhotoRow);
       }
       const stale = await db.photos.where("reportId").equals(ids.current.id).toArray();

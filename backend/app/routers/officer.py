@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from ..audit import append_audit, verify_audit_chain
@@ -35,16 +35,27 @@ from ..models import AuditAction, AuditActor, AuditEvent, Photo, Report, ReviewS
 from ..ratelimit import rate_limit
 from ..schemas import (
     AuditEventOut,
+    DuplicateMatchOut,
     OfficerPhotoOut,
     OfficerReportDetailOut,
     OfficerReportListItem,
     OfficerReportListOut,
     StatusPatchIn,
     StatusPatchOut,
+    TrustInfoOut,
 )
 from ..storage import get_storage
+from ..trust import haversine_km, is_countable_flag, hamming_hex
 
 router = APIRouter(prefix="/api/v1", tags=["officer"])
+
+# dHash Hamming distance at or below which two photos count as duplicates
+# (6 of 64 bits: same photo through mild recompression/re-encode).
+DUPLICATE_MAX_HAMMING = 6
+# Cross-photo GPS distance (km) above which a report gets the advisory flag.
+CROSS_PHOTO_FLAG_KM = 2.0
+# Cap the side-by-side list so one report cannot flood the detail view.
+DUPLICATE_TOP_N = 5
 
 
 # ------------------------------------------------------------------ masking
@@ -103,11 +114,112 @@ def _photo_maps(db: Session, report_ids: list[str]) -> tuple[dict[str, int], dic
     return counts, coords
 
 
+def _trust_counts(db: Session, report_ids: list[str]) -> dict[str, int]:
+    """Per-report count of photos with countable trust flags (one query).
+
+    EXIF_MISSING never counts (budget Androids / WhatsApp strip EXIF as a
+    matter of course); time/district concerns do. Duplicate and cross-photo
+    signals are detail-only - they need the full photo set to evaluate.
+    """
+    out: dict[str, int] = {}
+    if not report_ids:
+        return out
+    for rid, flags in db.execute(
+        select(Photo.report_id, Photo.trust_flags).where(Photo.report_id.in_(report_ids))
+    ):
+        if is_countable_flag(flags):
+            out[rid] = out.get(rid, 0) + 1
+    return out
+
+
+def _duplicate_matches(
+    db: Session,
+    report: Report,
+    photos: list[Photo],
+    storage,
+    demo: bool,
+) -> list[DuplicateMatchOut]:
+    """Near-identical photos (dHash Hamming <= 6) on OTHER non-deleted
+    reports, closest first, top 5. Tombstoned reports never surface (their
+    photos were deleted with the tombstone anyway - belt and braces).
+    DEMO_OFFICER sees report_id=None + masked=True (P5-6).
+    """
+    own = [p for p in photos if p.dhash]
+    if not own:
+        return []
+    candidates = db.execute(
+        text(
+            "SELECT p.id, p.report_id, p.dhash, p.kind, p.captured_at, "
+            "       p.storage_key, p.location_lat, p.location_lon "
+            "FROM photos p JOIN reports r ON r.id = p.report_id "
+            "WHERE p.dhash IS NOT NULL AND p.report_id != :rid "
+            "  AND r.deleted_at IS NULL"
+        ),
+        {"rid": report.id},
+    ).all()
+    matches: list[DuplicateMatchOut] = []
+    for p in own:
+        for row in candidates:
+            distance = hamming_hex(p.dhash, row.dhash)
+            if distance > DUPLICATE_MAX_HAMMING:
+                continue
+            dist_km: float | None = None
+            if (
+                p.location_lat is not None
+                and p.location_lon is not None
+                and row.location_lat is not None
+                and row.location_lon is not None
+            ):
+                dist_km = round(
+                    haversine_km(
+                        p.location_lat, p.location_lon, row.location_lat, row.location_lon
+                    ),
+                    2,
+                )
+            matches.append(
+                DuplicateMatchOut(
+                    report_id=None if demo else row.report_id,
+                    masked=demo,
+                    photo_id=row.id,
+                    kind=row.kind,
+                    hamming=distance,
+                    distance_km=dist_km,
+                    thumb_url=storage.create_signed_url(row.storage_key, expires_in=300),
+                    captured_at=row.captured_at,
+                )
+            )
+    matches.sort(
+        key=lambda m: (
+            m.distance_km is None,
+            m.distance_km if m.distance_km is not None else 0.0,
+            m.hamming,
+        )
+    )
+    return matches[:DUPLICATE_TOP_N]
+
+
+def _cross_photo_distance(photos: list[Photo]) -> float | None:
+    """Max pairwise Haversine distance (km) across GPS-carrying photos."""
+    pts = [
+        (p.location_lat, p.location_lon)
+        for p in photos
+        if p.location_lat is not None and p.location_lon is not None
+    ]
+    best: float | None = None
+    for i in range(len(pts)):
+        for j in range(i + 1, len(pts)):
+            d = haversine_km(pts[i][0], pts[i][1], pts[j][0], pts[j][1])
+            if best is None or d > best:
+                best = d
+    return round(best, 2) if best is not None else None
+
+
 def _list_item(
     report: Report,
     claims: dict,
     photo_count: int,
     coords: dict[str, tuple[float, float]],
+    trust_flag_count: int = 0,
 ) -> OfficerReportListItem:
     demo = _is_demo(claims)
     name = mask_name(report.farmer_name) if demo and not report.is_seed else report.farmer_name
@@ -138,6 +250,7 @@ def _list_item(
         is_seed=report.is_seed,
         map_lat=lat,
         map_lon=lon,
+        trust_flag_count=trust_flag_count,
     )
 
 
@@ -199,9 +312,11 @@ def list_reports(
         .all()
     )
     counts, coords = _photo_maps(db, [r.id for r in rows])
+    trust_counts = _trust_counts(db, [r.id for r in rows])
     return OfficerReportListOut(
         items=[
-            _list_item(r, claims, counts.get(r.id, 0), coords) for r in rows
+            _list_item(r, claims, counts.get(r.id, 0), coords, trust_counts.get(r.id, 0))
+            for r in rows
         ],
         total=total,
         page=page,
@@ -333,8 +448,11 @@ def get_report(
     )
     photos.sort(key=lambda p: _KIND_ORDER.get(p.kind, 99))
     counts, coords = _photo_maps(db, [report.id])
+    trust_counts = _trust_counts(db, [report.id])
 
-    item = _list_item(report, claims, counts.get(report.id, 0), coords)
+    item = _list_item(
+        report, claims, counts.get(report.id, 0), coords, trust_counts.get(report.id, 0)
+    )
     # Detail overrides the list masking: OFFICER sees full name+phone; DEMO
     # sees them only for synthetic seed rows (guardrail 3).
     if not demo or report.is_seed:
@@ -355,6 +473,16 @@ def get_report(
     )
     events.reverse()
     chain_valid = verify_audit_chain(db, report.id)
+
+    # Phase 5: advisory trust signals - facts for human review only. No
+    # score, no auto-rejection; the UI pairs every flag with legitimate
+    # reasons it may fire (EXIF stripping, travel, GPS drift, SAR limits).
+    cross_km = _cross_photo_distance(photos)
+    trust = TrustInfoOut(
+        cross_photo_distance_km=cross_km,
+        cross_photo_flag=cross_km is not None and cross_km > CROSS_PHOTO_FLAG_KM,
+        duplicates=_duplicate_matches(db, report, photos, storage, demo),
+    )
 
     return OfficerReportDetailOut(
         **item.model_dump(),
@@ -386,6 +514,7 @@ def get_report(
                 location_lat=p.location_lat,
                 location_lon=p.location_lon,
                 url=storage.create_signed_url(p.storage_key, expires_in=300),
+                trust_flags=p.trust_flags or {},
             )
             for p in photos
         ],
@@ -402,6 +531,8 @@ def get_report(
             for e in events
         ],
         audit_chain_valid=chain_valid,
+        flood_signal=report.flood_signal,
+        trust=trust,
     )
 
 

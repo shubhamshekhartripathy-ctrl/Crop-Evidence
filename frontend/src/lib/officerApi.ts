@@ -115,6 +115,8 @@ export interface ReportListItem {
   is_seed: boolean;
   map_lat: number | null;
   map_lon: number | null;
+  /** Phase 5: photos with countable advisory trust flags (EXIF missing never counts). */
+  trust_flag_count: number;
 }
 
 export interface ReportListOut {
@@ -134,6 +136,43 @@ export interface ReportPhoto {
   location_lat: number | null;
   location_lon: number | null;
   url: string;
+  /** Phase 5: advisory flags stored at upload ({} when clean). */
+  trust_flags: PhotoTrustFlags;
+}
+
+/** Advisory trust flags stored per photo at upload (phase 5). */
+export interface PhotoTrustFlags {
+  time?: "CAPTURED_BEFORE_DAMAGE" | "CAPTURED_MUCH_LATER" | "EXIF_MISSING";
+  district_km?: number;
+  district_far?: boolean;
+  outside_odisha?: boolean;
+}
+
+export type FloodSignal =
+  | "INSIDE_FLOOD_ZONE"
+  | "NEAR_FLOOD_ZONE"
+  | "OUTSIDE_FLOOD_ZONE"
+  | "NO_GPS"
+  | "NO_FLOOD_LAYER";
+
+/** Near-identical photo (dHash Hamming <= 6) on ANOTHER report (phase 5). */
+export interface DuplicateMatch {
+  /** null + masked=true for DEMO_OFFICER (P5-6). */
+  report_id: string | null;
+  masked: boolean;
+  photo_id: string;
+  kind: string;
+  hamming: number;
+  distance_km: number | null;
+  thumb_url: string;
+  captured_at: string | null;
+}
+
+/** Detail-view trust block: advisory only, human review, never a score. */
+export interface TrustInfo {
+  cross_photo_distance_km: number | null;
+  cross_photo_flag: boolean;
+  duplicates: DuplicateMatch[];
 }
 
 /** One hash-chained audit row from GET /reports/{id} (Phase 4B). */
@@ -162,6 +201,9 @@ export interface ReportDetail extends ReportListItem {
   photos: ReportPhoto[];
   audit_events: AuditEventOut[];
   audit_chain_valid: boolean;
+  /** Phase 5: flood signal (first submit, event-scoped) + trust block. */
+  flood_signal: FloodSignal | null;
+  trust: TrustInfo;
 }
 
 export interface ListParams {
@@ -228,3 +270,51 @@ export async function exportCsv(
     return { status: 0, blob: null };
   }
 }
+
+// ------------------------------------------------- phase 5: flood layer
+
+/** Active events (public endpoint; officer client may call it too). */
+export interface ActiveEventsOut {
+  events: Array<{ id: string; name: string; region: string; starts_at: string; is_active: boolean }>;
+  flood: unknown;
+}
+
+export function getActiveEvents(): Promise<ApiRes<ActiveEventsOut>> {
+  return request<ActiveEventsOut>("/api/v1/events/active");
+}
+
+/** GeoJSON layer for one event (officer JWT; DEMO allowed - synthetic data). */
+export interface FloodZoneCollection {
+  type: "FeatureCollection";
+  features: Array<{
+    type: "Feature";
+    id: string;
+    properties: {
+      id: string;
+      name: string;
+      source: string;
+      is_sample: boolean;
+      event_id: string;
+    };
+    geometry: unknown;
+  }>;
+  metadata: {
+    event_id: string;
+    event_name: string;
+    zone_count: number;
+    is_sample: boolean;
+    sources: string[];
+    note: string;
+  };
+}
+
+export function getFloodZones(eventId: string): Promise<ApiRes<FloodZoneCollection>> {
+  return request<FloodZoneCollection>(`/api/v1/events/${eventId}/flood-zones`);
+}
+
+/**
+ * Fallback when GET /events/active is unreachable: the Kharif-2026 seed
+ * event id (same constant the backend migrations seed). The map degrades
+ * to "no overlay" rather than failing to render.
+ */
+export const SEED_EVENT_ID_FALLBACK = "1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b";

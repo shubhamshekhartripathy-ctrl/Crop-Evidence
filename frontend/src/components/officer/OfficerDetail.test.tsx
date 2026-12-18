@@ -43,6 +43,7 @@ function detail(over: Partial<ReportDetail> = {}): ReportDetail {
     is_seed: false,
     map_lat: null,
     map_lon: null,
+    trust_flag_count: 0,
     village: "Chilika",
     survey_number: "12/3",
     insurance_application_no: null,
@@ -85,6 +86,8 @@ function detail(over: Partial<ReportDetail> = {}): ReportDetail {
       },
     ],
     audit_chain_valid: true,
+    flood_signal: null,
+    trust: { cross_photo_distance_km: null, cross_photo_flag: false, duplicates: [] },
     ...over,
   };
 }
@@ -175,5 +178,140 @@ describe("OfficerDetail — tombstone delete (role-gated)", () => {
     fireEvent.click(screen.getByTestId("delete-cancel"));
     expect(screen.queryByTestId("delete-dialog")).toBeNull();
     expect(mocks.deleteReport).not.toHaveBeenCalled();
+  });
+});
+
+describe("OfficerDetail — phase 5 trust signals + flood", () => {
+  it("renders advisory disclaimer, flood signal, cross-photo flag and per-photo flags", async () => {
+    mocks.getReport.mockResolvedValue({
+      status: 200,
+      body: detail({
+        trust_flag_count: 1,
+        flood_signal: "OUTSIDE_FLOOD_ZONE",
+        photos: [
+          {
+            id: "p1",
+            kind: "WIDE",
+            capture_source: "CAMERA_BUTTON",
+            captured_at: null,
+            client_sha256: HASH_A,
+            server_sha256: HASH_B,
+            location_lat: 19.8,
+            location_lon: 85.8,
+            url: "https://storage.test/p1.jpg",
+            trust_flags: { time: "EXIF_MISSING" },
+          },
+        ],
+        trust: {
+          cross_photo_distance_km: 3.2,
+          cross_photo_flag: true,
+          duplicates: [],
+        },
+      }),
+    });
+    render(<OfficerDetail reportId="11111111-2222-3333-4444-555555555555" onBack={() => {}} />);
+    await waitFor(() => expect(mocks.getReport).toHaveBeenCalled());
+
+    const section = screen.getByTestId("trust-section");
+    expect(section).toBeTruthy();
+    // Non-punitive wording is mandatory
+    expect(screen.getByTestId("trust-disclaimer").textContent).toContain(
+      "never reject",
+    );
+    expect(screen.getByTestId("trust-disclaimer").textContent).toContain(
+      "not a fraud score",
+    );
+    // Flood signal + the never-counts-against note for OUTSIDE
+    expect(screen.getByTestId("flood-signal").textContent).toContain(
+      "Outside flood zone",
+    );
+    expect(screen.getByTestId("flood-outside-note").textContent).toContain(
+      "never counts against a farmer",
+    );
+    // Cross-photo advisory + badge + EXIF-missing (informational) flag copy
+    expect(screen.getByTestId("cross-photo-flag").textContent).toContain("3.2 km");
+    expect(screen.getByTestId("trust-badge").textContent).toContain("1 advisory");
+    expect(screen.getByTestId("trust-flags").textContent).toContain("strip EXIF");
+    // Empty-duplicates copy shows when there are no matches
+    expect(screen.getByTestId("duplicates-empty")).toBeTruthy();
+  });
+
+  it("shows a side-by-side duplicate card with hamming + distance", async () => {
+    mocks.getReport.mockResolvedValue({
+      status: 200,
+      body: detail({
+        photos: [
+          {
+            id: "p1",
+            kind: "WIDE",
+            capture_source: "CAMERA_BUTTON",
+            captured_at: null,
+            client_sha256: HASH_A,
+            server_sha256: HASH_B,
+            location_lat: 19.8,
+            location_lon: 85.8,
+            url: "https://storage.test/p1.jpg",
+            trust_flags: {},
+          },
+        ],
+        trust: {
+          cross_photo_distance_km: null,
+          cross_photo_flag: false,
+          duplicates: [
+            {
+              report_id: "22222222-2222-2222-2222-222222222222",
+              masked: false,
+              photo_id: "px",
+              kind: "WIDE",
+              hamming: 2,
+              distance_km: 12.5,
+              thumb_url: "https://storage.test/thumb.jpg",
+              captured_at: "2026-12-10T08:00:00Z",
+            },
+          ],
+        },
+      }),
+    });
+    render(<OfficerDetail reportId="11111111-2222-3333-4444-555555555555" onBack={() => {}} />);
+    await waitFor(() => expect(mocks.getReport).toHaveBeenCalled());
+
+    const card = screen.getByTestId("duplicate-card");
+    expect(card.textContent).toContain("Hamming 2");
+    expect(card.textContent).toContain("12.5 km");
+    expect(card.textContent).toContain("Report 22222222");
+    expect(card.querySelectorAll("img").length).toBe(2); // side by side
+    expect(screen.getByTestId("trust-disclaimer")).toBeTruthy();
+  });
+
+  it("DEMO_OFFICER sees the duplicate match with the report reference masked", async () => {
+    mocks.getRole.mockReturnValue("DEMO_OFFICER");
+    mocks.getReport.mockResolvedValue({
+      status: 200,
+      body: detail({
+        trust: {
+          cross_photo_distance_km: null,
+          cross_photo_flag: false,
+          duplicates: [
+            {
+              report_id: null,
+              masked: true,
+              photo_id: "px",
+              kind: "WIDE",
+              hamming: 0,
+              distance_km: null,
+              thumb_url: "https://storage.test/thumb.jpg",
+              captured_at: null,
+            },
+          ],
+        },
+      }),
+    });
+    render(<OfficerDetail reportId="11111111-2222-3333-4444-555555555555" onBack={() => {}} />);
+    await waitFor(() => expect(mocks.getReport).toHaveBeenCalled());
+    expect(screen.getByTestId("duplicate-masked")).toBeTruthy();
+    expect(screen.getByTestId("duplicate-card").textContent).not.toContain(
+      "22222222",
+    );
+    expect(screen.getByTestId("duplicate-card").textContent).toContain("hidden");
   });
 });

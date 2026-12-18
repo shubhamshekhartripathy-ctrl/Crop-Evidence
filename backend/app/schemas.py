@@ -235,11 +235,49 @@ class OfficerPhotoOut(BaseModel):
     location_lat: float | None = None
     location_lon: float | None = None
     url: str  # short-lived signed URL (local HMAC or Supabase)
+    # Phase 5: advisory trust flags stored at upload ({} when clean).
+    # Facts for human review only - never a score, never auto-rejection.
+    trust_flags: dict = {}
 
     @field_validator("captured_at")
     @classmethod
     def _utc_captured(cls, v):
         return _as_utc(v) if v is not None else v
+
+
+class DuplicateMatchOut(BaseModel):
+    """A near-identical photo (dHash Hamming <= 6) on ANOTHER report (5).
+
+    DEMO_OFFICER gets ``report_id=None, masked=True``: the match still
+    proves duplication for inspection without revealing that another
+    farmer's report exists (P5-6).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    report_id: str | None = None
+    masked: bool = False
+    photo_id: str
+    kind: str
+    hamming: int
+    distance_km: float | None = None
+    thumb_url: str  # signed URL for the side-by-side comparison card
+    captured_at: datetime | None = None
+
+    @field_validator("captured_at")
+    @classmethod
+    def _utc_dup(cls, v):
+        return _as_utc(v) if v is not None else v
+
+
+class TrustInfoOut(BaseModel):
+    """Detail-view trust block: advisory signals for human review only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cross_photo_distance_km: float | None = None
+    cross_photo_flag: bool = False  # any two GPS photos > 2 km apart
+    duplicates: list[DuplicateMatchOut] = []
 
 
 class OfficerReportListItem(BaseModel):
@@ -265,6 +303,9 @@ class OfficerReportListItem(BaseModel):
     is_seed: bool
     map_lat: float | None = None  # photo GPS if any (else null -> client centroid)
     map_lon: float | None = None
+    # Phase 5: count of photos with countable trust flags (time/district).
+    # EXIF_MISSING is informational and never counted (budget phones strip it).
+    trust_flag_count: int = 0
 
     @field_validator("submitted_at", "received_at")
     @classmethod
@@ -327,6 +368,10 @@ class OfficerReportDetailOut(OfficerReportListItem):
     # Phase 4B: timeline + chain-integrity flag for the detail view.
     audit_events: list[AuditEventOut] = []
     audit_chain_valid: bool = True
+    # Phase 5: flood signal (computed at first submit, event-scoped) and the
+    # advisory trust block (duplicates + cross-photo distance).
+    flood_signal: str | None = None
+    trust: TrustInfoOut = TrustInfoOut()
 
     @field_validator("damage_observed_at", "consent_at")
     @classmethod

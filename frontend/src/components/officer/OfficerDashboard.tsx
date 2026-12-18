@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CROP_TYPES, ODISHA_DISTRICTS } from "../../data/districts";
 import {
   exportCsv,
@@ -12,8 +12,12 @@ import { localeBadge, REVIEW_STATUS_LABELS, tEn, UI } from "./strings";
 const PAGE_SIZE = 20;
 
 interface Props {
-  /** Shell feeds the current rows to the lazy map tab (no second fetch). */
+  /** Shell feeds rows to the lazy map tab. While the map is open the
+   * 100-row fetch below owns that feed (phase 5 note #1); the table keeps
+   * its own page-size-20 state untouched. */
   onRowsChange?: (rows: ReportListItem[]) => void;
+  /** True while the Map tab is visible - triggers the 100-row sync. */
+  mapActive?: boolean;
 }
 
 const EMPTY_FILTERS = {
@@ -29,7 +33,7 @@ const EMPTY_FILTERS = {
  * (`tEn`/`REVIEW_STATUS_LABELS`) - never raw codes. Phones come back from
  * the server already masked; the UI just displays what the API returns.
  */
-export default function OfficerDashboard({ onRowsChange }: Props) {
+export default function OfficerDashboard({ onRowsChange, mapActive = false }: Props) {
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [page, setPage] = useState(1);
   const [items, setItems] = useState<ReportListItem[]>([]);
@@ -60,10 +64,37 @@ export default function OfficerDashboard({ onRowsChange }: Props) {
     void load();
   }, [load]);
 
-  // Current rows feed the shell's map tab (setMapRows is stable).
+  // Keep the latest onRowsChange in a ref so the effects below never
+  // re-run (or loop) just because the parent re-created its callback.
+  const onRowsRef = useRef(onRowsChange);
   useEffect(() => {
-    onRowsChange?.(items);
-  }, [items, onRowsChange]);
+    onRowsRef.current = onRowsChange;
+  }, [onRowsChange]);
+
+  // Table rows feed the shell's map tab - but only while the map is CLOSED
+  // (while it is open, the 100-row fetch below owns the feed).
+  useEffect(() => {
+    if (!mapActive) onRowsRef.current?.(items);
+  }, [items, mapActive]);
+
+  // Phase 5 note #1: when the map opens, fetch up to 100 rows matching the
+  // CURRENT filters (page 1) so the overlay and caption agree - never the
+  // table's page-1 20 rows. Filters changing while open re-fetches.
+  useEffect(() => {
+    if (!mapActive) return;
+    let cancelled = false;
+    void (async () => {
+      const res = await listReports({ ...filters, page: 1, page_size: 100 });
+      if (cancelled) return;
+      if (res.status === 200 && res.body) {
+        onRowsRef.current?.(res.body.items);
+      }
+      // On failure keep whatever rows the table last provided (map shows them).
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [mapActive, filters]);
 
   if (selectedId) {
     return (
@@ -234,7 +265,18 @@ export default function OfficerDashboard({ onRowsChange }: Props) {
           <tbody className="divide-y divide-gray-100">
             {items.map((r) => (
               <tr key={r.id} className="hover:bg-teal-50" data-testid="report-row">
-                <td className="px-3 py-2 font-mono text-xs">{r.id.slice(0, 8)}</td>
+                <td className="px-3 py-2 font-mono text-xs">
+                  {r.id.slice(0, 8)}
+                  {r.trust_flag_count > 0 && (
+                    <span
+                      className="ml-1 rounded-full bg-amber-100 px-1.5 py-0.5 font-sans text-[10px] font-bold text-amber-800"
+                      data-testid="trust-badge"
+                      title="Advisory trust flags (human review only)"
+                    >
+                      ⚑{r.trust_flag_count}
+                    </span>
+                  )}
+                </td>
                 <td className="px-3 py-2">{tEn(`district.${r.district}`)}</td>
                 <td className="px-3 py-2">{tEn(`crop.${r.crop_type}`)}</td>
                 <td className="px-3 py-2">{tEn(`claim.${r.claim_type}`)}</td>

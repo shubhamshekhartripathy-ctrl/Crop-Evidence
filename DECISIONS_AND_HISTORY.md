@@ -104,3 +104,22 @@ vs officer-only GET (→ demo-only `/summary` with zero PII).
 Trade-off added to §3: **in-memory sliding-window rate limiter** is single-process
 (correct for the Render free-tier demo, wrong behind multiple workers — revisit if the
 deployment ever scales out).
+
+
+## 6. Phase 5 decisions (D17–D24, 2026-12-18)
+
+| # | Decision | Alternative rejected | Reasoning |
+|---|---|---|---|
+| D17 | **Flood geom = `geography(MULTIPOLYGON,4326)` + plain-column GiST index in model AND migration (spike F3)** | F1 model expression index (SQLite rejects `::`); F2 migration-only expression index (`alembic check`: "Detected removed index") | Executed F1→F2→F3 in the user-authorized order; F3 keeps `alembic check` green with identical `ST_DWithin`/`ST_Intersects` semantics — geography needs no `::geography` casts at all |
+| D18 | **`GeoMultiPolygon` TypeDecorator** (TEXT on SQLite, geography on PG; column never ORM-accessed) | geoalchemy2 `Geometry` directly / SpatiaLite dependency | geoalchemy2's global DDL hooks call SpatiaLite's `RecoverGeometryColumn` on ANY SQLite dialect → `create_all` (the whole test suite) crashes; the decorator presents Text so hooks skip it, geography so reflection matches |
+| D19 | **dHash with pure Pillow; drop the `phash` placeholder in `0005`** | `imagehash==4.3.1` pin (carries numpy+scipy+PyWavelets ≈ 100+ MB) | dHash is 10 lines of Pillow; imagehash's FFT/wavelet machinery is unused; one hash column, one meaning (resolves the open "imagehash pin verification" item: **dropped**) |
+| D20 | **EXIF timezone: 0x9011 OffsetTimeOriginal → 0x9010 OffsetTime → device-tz `DEVICE_ASSUMED` → else null**; upload form fields untouched (caveat lives in UI advisory copy) | Assume UTC; add a per-photo tz upload field | User fix P5-5.1 (0x8828 is OECF, not an offset) + P5-5.5 (keep sync/upload contract untouched); EXIF absent → `captured_at` stays null — device clock never fabricates a time (D4) |
+| D21 | **Trust split: time+district stored at upload; cross-photo+duplicates computed at detail read; list badge counts only per-photo stored flags (EXIF_MISSING never counted); DEMO duplicate matches get `report_id: null, masked: true`** | Compute everything at read; count EXIF-missing; show demo the matched report id | Upload already holds report context (no extra queries); read-time keeps duplicates correct as reports arrive/tombstone; EXIF-missing would badge every budget phone; matched report ids reveal other farmers' reports to demo |
+| D22 | **`flood_signal` computed ONLY on first submit; precedence `NO_FLOOD_LAYER` > `NO_GPS` > INSIDE > NEAR > OUTSIDE; idempotent runtime seed `ensure_sample_zones` (active + zones endpoints) with a frozen polygon copy in `0005`** | Recompute per submit; `NO_GPS` first; seed only in migration | User fix P5-5.3: retries must never rewrite a historical receipt; layer absence must not masquerade as "no GPS"; create_all databases (tests) never run migrations, and migrations must not import evolving app code |
+| D23 | **Zones endpoint = `require_officer` (DEMO may read the SAMPLE layer); `/events/active` stub shape kept verbatim (phase-1 contract), note updated to point at the new endpoint** | `require_full_officer`; fill the stub with features | User decision #5: the overlay is synthetic data everyone may inspect; the active-events response shape has its own tests and callers |
+| D24 | **EXPLAIN proof: seed 2000 zones + `ANALYZE`, no `enable_seqscan` hacks** | `SET enable_seqscan=off` alone (user's other option) | Observed: even with seqscan off the planner preferred the `event_id` btree on a 5-row table — the index was never exercised; a realistically large table makes GiST win naturally, which is the honest proof |
+
+Resolved from §4 pending list: Sentinel-1 spike → **synthetic SAMPLE committed**
+(schema/source column ready for a real import, `is_sample=False`); photo
+lat/lon geo modelling → **stays float** (spec), flood layer uses geography
+separately.

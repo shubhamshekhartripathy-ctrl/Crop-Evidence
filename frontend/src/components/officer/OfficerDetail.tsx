@@ -274,6 +274,140 @@ export default function OfficerDetail({ reportId, onBack, onDeleted }: Props) {
         </div>
       </div>
 
+      {/* ---- phase 5: flood signal + advisory trust signals ---- */}
+      <div className="space-y-3" data-testid="trust-section">
+        <div className="flex flex-wrap items-center gap-3">
+          <h3 className="font-bold text-gray-900">{UI.trustSignals}</h3>
+          {detail.trust_flag_count > 0 && (
+            <span
+              className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-800"
+              data-testid="trust-badge"
+            >
+              {UI.trustFlagCount(detail.trust_flag_count)}
+            </span>
+          )}
+        </div>
+        <p
+          className="rounded-md bg-sky-50 px-3 py-2 text-xs leading-5 text-sky-900"
+          data-testid="trust-disclaimer"
+        >
+          {UI.trustDisclaimer} {UI.trustLegitReasons}
+        </p>
+
+        <div className="rounded-lg border border-gray-200 bg-white p-3 text-sm">
+          {/* flood signal - OUTSIDE explicitly never counts against a farmer */}
+          <div className="mb-2" data-testid="flood-signal">
+            <span className="font-semibold">{UI.floodSignal}: </span>
+            <span className="rounded bg-teal-100 px-2 py-0.5 font-bold text-teal-900">
+              {detail.flood_signal
+                ? (UI.floodLegend[detail.flood_signal] ?? detail.flood_signal)
+                : "—"}
+            </span>
+            {detail.flood_signal === "OUTSIDE_FLOOD_ZONE" && (
+              <p className="mt-1 text-xs text-gray-600" data-testid="flood-outside-note">
+                {UI.floodOutsideNote}
+              </p>
+            )}
+          </div>
+          {detail.trust.cross_photo_flag &&
+            detail.trust.cross_photo_distance_km != null && (
+              <p className="mb-1 text-xs font-medium text-amber-800" data-testid="cross-photo-flag">
+                {UI.crossPhotoFlag(detail.trust.cross_photo_distance_km)}
+              </p>
+            )}
+          {(() => {
+            const flagged = detail.photos
+              .map((p) => ({ p, f: p.trust_flags ?? {} }))
+              .filter(({ f }) => f.time || f.district_far || f.outside_odisha);
+            if (flagged.length === 0) {
+              return (
+                <p className="text-xs text-gray-500" data-testid="trust-empty">
+                  {UI.trustEmpty}
+                </p>
+              );
+            }
+            return (
+              <ul className="space-y-1" data-testid="trust-flags">
+                {flagged.map(({ p, f }) => (
+                  <li key={p.id} className="text-xs text-gray-700">
+                    <span className="font-semibold">{tEn(`photo.kind.${p.kind}`)}</span>
+                    {f.time === "CAPTURED_BEFORE_DAMAGE" && ` — ${UI.flagTimeBefore}`}
+                    {f.time === "CAPTURED_MUCH_LATER" && ` — ${UI.flagTimeLate}`}
+                    {f.time === "EXIF_MISSING" && ` — ${UI.flagTimeMissing}`}
+                    {f.district_far && ` — ${UI.flagDistrictFar} (${f.district_km} km)`}
+                    {f.outside_odisha && ` — ${UI.flagOutsideOdisha}`}
+                  </li>
+                ))}
+              </ul>
+            );
+          })()}
+        </div>
+
+        {/* duplicates: side-by-side signed thumbnails for human comparison */}
+        <div data-testid="duplicates">
+          <h4 className="text-sm font-bold text-gray-900">{UI.duplicatesTitle}</h4>
+          <p className="mb-2 text-xs text-gray-600">{UI.duplicatesHint}</p>
+          {detail.trust.duplicates.length === 0 ? (
+            <p className="text-sm text-gray-500" data-testid="duplicates-empty">
+              {UI.duplicatesEmpty}
+            </p>
+          ) : (
+            <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {detail.trust.duplicates.map((d) => {
+                const own = detail.photos.find((p) => p.kind === d.kind);
+                return (
+                  <li
+                    key={d.photo_id}
+                    className="flex gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2"
+                    data-testid="duplicate-card"
+                  >
+                    <figure className="w-1/2">
+                      {own ? (
+                        <img
+                          src={own.url}
+                          alt={`This report ${d.kind}`}
+                          className="aspect-[4/3] w-full rounded object-cover"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="flex aspect-[4/3] w-full items-center justify-center rounded bg-gray-100 text-xs text-gray-500">
+                          no photo
+                        </div>
+                      )}
+                      <figcaption className="mt-1 text-xs text-gray-600">
+                        This report · {tEn(`photo.kind.${d.kind}`)}
+                      </figcaption>
+                    </figure>
+                    <figure className="w-1/2">
+                      <img
+                        src={d.thumb_url}
+                        alt="Matched photo on another report"
+                        className="aspect-[4/3] w-full rounded object-cover"
+                        loading="lazy"
+                      />
+                      <figcaption className="mt-1 text-xs text-gray-600">
+                        {d.report_id ? (
+                          <span className="font-mono">
+                            Report {d.report_id.slice(0, 8)}…
+                          </span>
+                        ) : (
+                          <span data-testid="duplicate-masked">{UI.duplicateMasked}</span>
+                        )}
+                        <br />
+                        Hamming {d.hamming}
+                        {d.distance_km != null && ` · ${d.distance_km} km`}
+                        {d.captured_at &&
+                          ` · ${new Date(d.captured_at).toLocaleString()}`}
+                      </figcaption>
+                    </figure>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </div>
+
       {/* ---- audit timeline + chain-integrity badge ---- */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-3">

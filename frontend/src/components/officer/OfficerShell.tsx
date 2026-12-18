@@ -88,7 +88,7 @@ export default function OfficerShell() {
             survive; the map mounts only on demand (leaflet chunk). The
             shell owns the lazy import - dashboard just hands over rows. */}
         <div hidden={view !== "table"}>
-          <OfficerDashboard onRowsChange={setMapRows} />
+          <OfficerDashboard onRowsChange={setMapRows} mapActive={view === "map"} />
         </div>
         {view === "map" && (
           <Suspense

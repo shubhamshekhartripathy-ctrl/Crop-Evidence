@@ -33,6 +33,7 @@ native speaker before release.
 | 2 | Reliability: submit + receipts, per-photo resume, Web Locks, backoff matrix, 403/409/410 tests, 3-photo freeze at Confirm & Send, intimation recorder, real-PostGIS CI | **DONE (this tag)** |
 | 3 | Farmer experience: full i18n (en/hi/or, 183 keys), 72-hour guidance UI, helpline + intimation, consent v2, device wipe, Evidence Packet, subset fonts | **DONE (this tag)** |
 | 4 | Officer dashboard + privacy: JWT, filters, map, review, tombstone delete, audit chain, CSV, Supabase Storage (demo purge cron → Phase 6) | **DONE (4A + 4B)** |
+| 5 | Trust signals + flood layer: EXIF-before-canvas, dHash duplicates, advisory flags, PostGIS flood zones + signal, officer overlay | **DONE** |
 | 5 | Trust signals + flood layer (Sentinel-1 or synthetic SAMPLE DATA) | TODO |
 | 6 | Demo mode, Playwright offline→online, CI, airplane-mode test, this README finished with measured numbers only | TODO |
 
@@ -48,16 +49,16 @@ Both backends are tested continuously — SQLite for speed, **real PostGIS** for
 
 ```bash
 # Backend — SQLite (fast)
-cd backend && .venv/bin/python -m pytest -q          # 76 tests
+cd backend && .venv/bin/python -m pytest -q          # 104 tests (+1 PG-only EXPLAIN skip)
 
 # Backend — real PostGIS (conda-forge PG 17 + PostGIS 3.5 in this repo's setup)
 export DATABASE_URL="postgresql+psycopg://crop@localhost:5433/crop_evidence"
 export TEST_DATABASE_URL="$DATABASE_URL"
 .venv/bin/alembic upgrade head && .venv/bin/alembic check
-.venv/bin/python -m pytest -q                        # same 76 tests
+.venv/bin/python -m pytest -q                        # 105 tests (incl. EXPLAIN proof)
 
 # Frontend
-cd frontend && npm test                              # Vitest + fake-indexeddb, 57 tests
+cd frontend && npm test                              # Vitest + fake-indexeddb, 77 tests (+1 skip)
 npm run build
 node ../scripts/check-budgets.mjs                     # main JS < 150 kB gzip, precache < 650 KiB
 grep -cE "Officer|leaflet" dist/sw.js                 # must print 0 (officer/map never precached)
@@ -143,7 +144,8 @@ React 19 · Vite 8.4 · vite-plugin-pwa 2.0 (Node ≥20.19) · Tailwind 4.3 (`@t
 · Dexie 4 · TypeScript 5.8+ range *(TS 7.0.2 exists — the Go port; deliberately held back
 until the CI phase)* · FastAPI 0.162 · SQLAlchemy **2.0.59** *(2.1.10 exists; staying on the
 2.0 branch for GeoAlchemy2 safety)* · Alembic 1.20.1 · GeoAlchemy2 0.20 · psycopg 3.3.8 ·
-Pillow 13 · pytest 9.2 · httpx 0.29. (imagehash 4.3.1 lands with phase 5.)
+Pillow 13 · pytest 9.2 · httpx 0.29. (imagehash pin DROPPED in phase 5 —
+pure-Pillow dHash, D19.)
 
 ---
 
@@ -274,13 +276,13 @@ cd frontend && npx vercel --prod      # set VITE_API_URL=https://<api>.onrender.
 
 ## Measured numbers (measured, not estimated — phase 6 moves this table up)
 
-| Metric | Value (2026-12-17, Phase 4) |
+| Metric | Value (2026-12-18, Phase 5) |
 |---|---|
-| Main JS bundle | **120.77 kB gzip** (limit 150) |
+| Main JS bundle | **121.83 kB gzip** (limit 150; +1.06 kB = EXIF parser + wiring) |
 | Officer chunks (lazy, not precached) | OfficerShell 5.96 kB gz · OfficerMap 45.85 kB gz + 6.36 kB css |
-| Service-worker precache | 17 entries, **621.12 KiB** (limit 650); 0 `Officer\|leaflet` refs |
-| Backend tests | **76 tests** (SQLite + real PostGIS, both green) |
-| Frontend tests | **57 tests** (9 files) |
+| Service-worker precache | 17 entries, **624.86 KiB** (limit 650); 0 `Officer\|leaflet` refs |
+| Backend tests | **104 SQLite / 105 PostGIS** (both green; 0005 round-trip + `alembic check` clean) |
+| Frontend tests | **77 tests** (11 files, +1 canvas skip) |
 | Photo compression target | ~300 kB JPEG (client-side, canvas) |
 
 ## Privacy & security notes

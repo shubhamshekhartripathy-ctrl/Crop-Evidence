@@ -39,6 +39,7 @@ function item(id: string, over: Record<string, unknown> = {}) {
     is_seed: false,
     map_lat: null,
     map_lon: null,
+    trust_flag_count: 0,
     ...over,
   };
 }
@@ -69,6 +70,8 @@ beforeEach(() => {
       photos: [],
       audit_events: [],
       audit_chain_valid: true,
+      flood_signal: null,
+      trust: { cross_photo_distance_km: null, cross_photo_flag: false, duplicates: [] },
     },
   });
   mocks.patchStatus.mockResolvedValue({ status: 200, body: { id: "r1", review_status: "REVIEWED" } });
@@ -181,5 +184,39 @@ describe("OfficerDashboard", () => {
 
     clickSpy.mockRestore();
     vi.unstubAllGlobals();
+  });
+});
+
+describe("OfficerDashboard — phase 5 map row sync (note #1)", () => {
+  it("fetches up to 100 filtered rows while the map tab is open", async () => {
+    mocks.listReports.mockResolvedValue(listOk([item("r1"), item("r2")]));
+    render(<OfficerDashboard mapActive />);
+    // table page fetch (20) + map sync fetch (100)
+    await waitFor(() => expect(mocks.listReports).toHaveBeenCalledTimes(2));
+    expect(mocks.listReports).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, page_size: 100 }),
+    );
+    // both rows are handed to the shell for the overlay
+    await waitFor(() =>
+      expect(screen.getAllByTestId("report-row")).toHaveLength(2),
+    );
+  });
+
+  it("without the map tab only the table's page fetch runs", async () => {
+    mocks.listReports.mockResolvedValue(listOk([item("r1")]));
+    render(<OfficerDashboard />);
+    await waitFor(() => expect(mocks.listReports).toHaveBeenCalledTimes(1));
+    expect(mocks.listReports).toHaveBeenCalledWith(
+      expect.objectContaining({ page_size: 20 }),
+    );
+  });
+
+  it("shows the advisory trust badge on flagged rows", async () => {
+    mocks.listReports.mockResolvedValue(
+      listOk([item("r1", { trust_flag_count: 2 }), item("r2")]),
+    );
+    render(<OfficerDashboard />);
+    await waitFor(() => expect(screen.getAllByTestId("report-row")).toHaveLength(2));
+    expect(screen.getByTestId("trust-badge").textContent).toContain("2");
   });
 });

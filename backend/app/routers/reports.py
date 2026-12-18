@@ -37,7 +37,9 @@ from ..auth import full_officer_or_none
 from ..config import settings
 from ..db import get_db, insert_ignore
 from ..domain import compute_72h_status, to_utc
+from ..flood import evaluate_flood_signal
 from ..hashing import payload_hash_from_model, sha256_hex, tokens_equal
+from ..trust import dhash_from_bytes, district_flag, time_flag
 from ..models import (
     AuditAction,
     AuditActor,
@@ -329,6 +331,17 @@ async def upload_photo(
     storage.save_photo_bytes(storage_key, data)
 
     try:
+        # Phase 5: server-side dHash + advisory trust flags computed from
+        # facts we already hold (EXIF time from the client, claimed district,
+        # photo GPS). Flags are stored for human review only - nothing here
+        # can reject or score a report.
+        trust_flags: dict = {}
+        tflag = time_flag(meta.captured_at, report.damage_observed_at)
+        if tflag is not None:
+            trust_flags["time"] = tflag  # EXIF_MISSING is informational only
+        trust_flags.update(
+            district_flag(meta.location_lat, meta.location_lon, report.district)
+        )
         db.add(
             Photo(
                 id=pid,
@@ -342,7 +355,12 @@ async def upload_photo(
                 capture_source=meta.capture_source.value,
                 client_sha256=meta.client_sha256.lower(),
                 server_sha256=server_sha,
-                trust_flags={},  # phase 5 populates trust signals
+                dhash=dhash_from_bytes(data),
+                # Client-claimed EXIF instant; identical to captured_at today
+                # (the client only ever fills captured_at from EXIF - it
+                # never fabricates a device-clock value, D4).
+                client_exif_captured_at=meta.captured_at,
+                trust_flags=trust_flags,
             )
         )
         db.commit()
@@ -412,6 +430,17 @@ def submit_report(
                 "extra_photo_ids": extra,
             },
         )
+
+    # Phase 5: flood signal for THIS report's own event - computed only on
+    # the first submit (idempotent retries return above and never reach this
+    # line, so historical receipts are never rewritten - fix P5-5.3).
+    photo_points = [
+        (lat, lon)
+        for lat, lon in db.execute(
+            select(Photo.location_lat, Photo.location_lon).where(Photo.report_id == rid)
+        ).all()
+    ]
+    report.flood_signal = evaluate_flood_signal(db, report.event_id, photo_points)
 
     report.submitted_at = datetime.now(timezone.utc)
     append_audit(

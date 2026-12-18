@@ -67,4 +67,41 @@ export const UI = {
   mapEmpty: "No reports to plot.",
   sourceGps: "Photo GPS",
   sourceCentroid: "District centroid",
+  // ---- phase 5: trust signals (advisory - never a verdict) ----
+  trustSignals: "Trust signals (advisory)",
+  trustDisclaimer:
+    "Advisory only — these signals never reject a report automatically and are not a fraud score. Every flag can fire for legitimate reasons.",
+  trustLegitReasons:
+    "Legitimate causes: travel for work, photographing a relative's field, stale GPS, WhatsApp or budget phones stripping EXIF, or a device clock difference.",
+  trustEmpty: "No advisory flags on this report.",
+  trustFlagCount: (n: number) => `${n} advisory flag${n === 1 ? "" : "s"}`,
+  flagTimeBefore: "EXIF capture time precedes the reported damage time",
+  flagTimeLate: "EXIF capture time is unusually long after the reported damage",
+  flagTimeMissing: "No EXIF timestamp (common — budget phones and WhatsApp strip EXIF)",
+  flagDistrictFar: "Photo GPS is far from the claimed district",
+  flagOutsideOdisha: "Photo GPS falls outside Odisha",
+  crossPhotoFlag: (km: number) => `Photos are ${km} km apart (flag over 2 km)`,
+  crossPhotoOk: (km: number) => `Photos within ${km} km of each other`,
+  duplicatesTitle: "Possible duplicate photos",
+  duplicatesEmpty: "No near-identical photos on other reports.",
+  duplicatesHint:
+    "dHash Hamming distance ≤ 6 of 64 bits. Compare side by side before concluding anything — recompressed copies of the same scene are common.",
+  duplicateOf: "Match on another report",
+  duplicateMasked: "Report reference hidden (demo)",
+  // ---- phase 5: flood signal ----
+  floodSignal: "Flood signal",
+  floodOutsideNote:
+    "OUTSIDE_FLOOD_ZONE never counts against a farmer — SAR misses shallow, receded and canopy-inundated water.",
+  floodLegend: {
+    INSIDE_FLOOD_ZONE: "Inside flood zone",
+    NEAR_FLOOD_ZONE: "Near flood zone (≤ 500 m)",
+    OUTSIDE_FLOOD_ZONE: "Outside flood zone",
+    NO_GPS: "No GPS in photos",
+    NO_FLOOD_LAYER: "No flood layer for this event",
+  } as Record<string, string>,
+  // ---- phase 5: map overlay ----
+  mapFloodToggle: "Flood zones",
+  sampleBadge: "SAMPLE DATA",
+  mapNoZones: "No flood zones for the active event.",
+  mapZonesError: "Flood layer unavailable.",
 } as const;
