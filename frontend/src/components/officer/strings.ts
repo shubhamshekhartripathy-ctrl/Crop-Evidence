@@ -52,6 +52,9 @@ export const UI = {
   tabMap: "Map",
   exportCsv: "Export CSV",
   exportFailed: "Export failed.",
+  emptyFilters: "No reports match these filters.",
+  emptyNone: "No reports yet.",
+  clearFilters: "Clear filters",
   deleteReport: "Delete report",
   deleteTitle: "Delete this report?",
   deleteBody:

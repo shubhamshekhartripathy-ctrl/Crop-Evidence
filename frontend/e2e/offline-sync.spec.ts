@@ -39,7 +39,9 @@ test("offline shell + offline EXIF report + packet honesty + auto-sync + APP1 st
   test.setTimeout(300_000);
 
   // ---------- 1. demo shell (online) + SW activation ----------
-  await page.goto("/?demo=1");
+  // /report is the installed app shell (Tier 1); "/" is the
+  // lazy landing page, which is NOT precached.
+  await page.goto("/report?demo=1");
   await page.evaluate(() => navigator.serviceWorker.ready);
   await expect(
     page.getByRole("heading", { name: "Crop Damage Evidence Companion" }),
@@ -92,9 +94,9 @@ test("offline shell + offline EXIF report + packet honesty + auto-sync + APP1 st
   await page.locator("#f-pct").fill("60");
 
   // WIDE photo: programmatic JPEG with EXIF (DateTimeOriginal + GPS).
-  // Slot order is WIDE first; each slot renders camera(0) + file(1) inputs,
-  // so the WIDE file input is the second file input on the form.
-  await page.locator('input[type="file"]').nth(1).setInputFiles(WIDE_JPEG);
+  // Stable selector (Tier 1): desktop fine-pointer hides the capture input,
+  // so positional nth() indexes shift. Target the slot's file input directly.
+  await page.getByTestId("photo-file-WIDE").setInputFiles(WIDE_JPEG);
   // Local photo present (compress + EXIF parse done) - never click the
   // destructive "Retake / replace" action itself.
   await expect(page.getByRole("button", { name: "Retake / replace" })).toBeVisible();
@@ -174,9 +176,9 @@ test("offline shell + offline EXIF report + packet honesty + auto-sync + APP1 st
 
 // ---------- demo gate: ?demo=1 required for the toolbar ----------
 test("demo toolbar stays hidden without ?demo=1", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/report");
   await page.evaluate(() => navigator.serviceWorker.ready);
   await expect(page.getByTestId("demo-toggle")).toHaveCount(0);
-  await page.goto("/?demo=1");
+  await page.goto("/report?demo=1");
   await expect(page.getByTestId("demo-toggle")).toBeVisible();
 });

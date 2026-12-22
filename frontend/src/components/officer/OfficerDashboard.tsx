@@ -308,16 +308,36 @@ export default function OfficerDashboard({ onRowsChange, mapActive = false }: Pr
                 </td>
               </tr>
             ))}
-            {!loading && items.length === 0 && (
-              <tr>
-                <td colSpan={10} className="px-3 py-6 text-center text-gray-500">
-                  No reports match these filters.
-                </td>
-              </tr>
-            )}
+
           </tbody>
         </table>
       </div>
+
+      {!loading && items.length === 0 && (
+        <div
+          className="rounded-lg border border-gray-200 bg-white p-6 text-center"
+          data-testid="officer-empty"
+        >
+          <p className="text-sm text-gray-600">
+            {filters.district || filters.crop_type || filters.claim_type || filters.review_status || filters.include_incomplete
+              ? UI.emptyFilters
+              : UI.emptyNone}
+          </p>
+          {(filters.district || filters.crop_type || filters.claim_type || filters.review_status || filters.include_incomplete) && (
+            <button
+              type="button"
+              data-testid="officer-clear-filters"
+              onClick={() => {
+                setFilters(EMPTY_FILTERS);
+                setPage(1);
+              }}
+              className="mt-3 min-h-11 rounded-md border border-gray-400 bg-white px-4 py-2 text-sm font-semibold"
+            >
+              {UI.clearFilters}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* ---- pagination ---- */}
       <div className="flex items-center justify-between text-sm">

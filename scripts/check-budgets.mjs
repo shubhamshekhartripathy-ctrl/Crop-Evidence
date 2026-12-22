@@ -43,4 +43,11 @@ console.log(
 );
 if (total >= precacheLimit) fail("Workbox precache exceeds budget");
 
+// Lazy chunks must never be precached (four-way isolation, Tier 1 adds
+// Landing + Webcam to the Officer/Demo/leaflet set). Workbox inlines the
+// precache manifest, so a chunk name here means globIgnores failed.
+const forbidden = /Officer|leaflet|Demo|Landing|Webcam/;
+const leaked = urls.filter((u) => forbidden.test(u));
+if (leaked.length) fail(`lazy chunks leaked into precache: ${leaked.join(", ")}`);
+
 console.log("BUDGET OK");

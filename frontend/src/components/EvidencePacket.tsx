@@ -15,6 +15,8 @@ import {
 import { formatArea, formatDeviceTime, formatPct, formatServerUtc } from "../lib/format";
 import { compute72hStatus } from "../lib/window72h";
 import { navigate } from "../lib/router";
+import { shareText, shareViaWhatsApp } from "../lib/shareText";
+import { emitToast } from "../lib/toast";
 import GuidancePanel from "./GuidancePanel";
 
 /** Bilingual label: active locale + English gloss in parentheses (packet rule). */
@@ -99,7 +101,7 @@ export default function EvidencePacket({ reportId }: { reportId: string }) {
         <p className="mt-2 text-sm text-gray-600">{t("list.unavailable")}</p>
         <button
           type="button"
-          onClick={() => navigate("/")}
+          onClick={() => navigate("/report")}
           className="mt-4 min-h-11 rounded-md border border-gray-400 px-4 py-2 font-semibold"
         >
           {t("common.back")}
@@ -120,6 +122,24 @@ export default function EvidencePacket({ reportId }: { reportId: string }) {
     ? (receipt!.window_72h_status as ReturnType<typeof compute72hStatus>)
     : compute72hStatus(claimType, damageAt, draft.intimation?.intimatedAt ?? null, new Date());
 
+  const summary = shareText({
+    id: draft.id,
+    district: districtLabel(t, String(payload.district ?? "")),
+    crop: cropLabel(t, String(payload.crop_type ?? "")),
+    damageObservedAt: damageAt,
+    hasReceipt,
+    photoShas: photos.map((p) => p.clientSha256),
+  });
+
+  const copySummary = async () => {
+    try {
+      await navigator.clipboard.writeText(summary);
+      emitToast(t("toast.copied"));
+    } catch {
+      emitToast(t("toast.copy_failed"), "err");
+    }
+  };
+
   return (
     <section className="space-y-4 p-4" data-testid="evidence-packet">
       <div className="flex items-center justify-between gap-2 print:block">
@@ -130,13 +150,29 @@ export default function EvidencePacket({ reportId }: { reportId: string }) {
         >
           <Bi k="packet.title" />
         </h1>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => navigate("/")}
+            onClick={() => navigate("/report")}
             className="min-h-11 rounded-md border border-gray-400 px-3 py-2 text-sm font-semibold"
           >
             {t("packet.back")}
+          </button>
+          <button
+            type="button"
+            onClick={() => void shareViaWhatsApp(summary)}
+            data-testid="packet-whatsapp"
+            className="min-h-11 rounded-md border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-800"
+          >
+            {t("packet.whatsapp")}
+          </button>
+          <button
+            type="button"
+            onClick={() => void copySummary()}
+            data-testid="packet-copy"
+            className="min-h-11 rounded-md border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-800"
+          >
+            {t("packet.copy")}
           </button>
           <button
             type="button"

@@ -234,6 +234,19 @@ console errors and no data loss.
 - `capture="environment"` opens the camera; backgrounding mid-capture can
   drop the file picker result — re-pick the photo (draft survives).
 
+### Demo sample reports (Tier 1)
+
+Run once after `alembic upgrade head`, and only when `DEMO_MODE=true`
+(the default). It inserts six `is_seed` reports and is safe to re-run.
+
+```bash
+cd backend && DEMO_MODE=true .venv/bin/python -m app.seed_demo
+```
+
+Refuses with exit code 2 when `DEMO_MODE=false` unless `--force` is passed.
+Not part of migrations, app startup, or pytest fixtures. The 24 h purge
+does not touch these rows.
+
 ### Purge operations runbook (Phase 6, D25)
 
 - **Primary (production demo):** `deploy/purge_cron.sql` — run once in the

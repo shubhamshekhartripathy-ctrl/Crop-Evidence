@@ -9,6 +9,7 @@ import { getActiveEvent, type ActiveEvent } from "../lib/events";
 import { useI18n } from "../lib/i18n";
 import PhotoSlot, { type SlotPhoto } from "./PhotoSlot";
 import ReviewScreen from "./ReviewScreen";
+import { emitToast } from "../lib/toast";
 
 type Photos = Partial<Record<PhotoKind, SlotPhoto>>;
 
@@ -47,6 +48,15 @@ const EMPTY: FormState = {
 };
 
 const SLOT_ORDER: PhotoKind[] = ["WIDE", "CLOSEUP", "LANDMARK"];
+
+
+function eventLabel(event: { name: string; isSynthetic: boolean }): string {
+  // Seed names already start with "SAMPLE DATA". Don't append it again.
+  if (event.isSynthetic && !/sample data/i.test(event.name)) {
+    return `${event.name} · SAMPLE DATA`;
+  }
+  return event.name;
+}
 
 export default function ReportForm() {
   const { t, locale } = useI18n();
@@ -206,7 +216,10 @@ export default function ReportForm() {
     if (err) return setMessage(err);
     setBusy(true);
     try {
-      if (await persistDraft(buildPayload())) setMessage(t("common.saved"));
+      if (await persistDraft(buildPayload())) {
+        setMessage(t("common.saved"));
+        emitToast(t("common.saved"));
+      }
     } finally {
       setBusy(false);
     }
@@ -256,121 +269,140 @@ export default function ReportForm() {
     <section className="space-y-4">
       <h2 className="text-xl font-bold">{t("form.title")}</h2>
       {event && (
-        <p className="rounded-md bg-gray-100 px-3 py-2 text-sm text-gray-700">
-          {event.name}
-          {event.isSynthetic ? " · SAMPLE DATA" : ""}
+        <p className="rounded-md bg-gray-100 px-3 py-2 text-sm text-gray-700" data-testid="active-event">
+          {eventLabel(event)}
         </p>
       )}
 
-      <div>
-        <label className={label} htmlFor="f-name">{t("form.farmer_name")} *</label>
-        <input id="f-name" className={input} value={f.name} onChange={(e) => set("name", e.target.value)} />
-      </div>
-      <div>
-        <label className={label} htmlFor="f-phone">{t("form.phone")} *</label>
-        <input id="f-phone" className={input} inputMode="tel" value={f.phone} onChange={(e) => set("phone", e.target.value)} />
-      </div>
-      <div>
-        <label className={label} htmlFor="f-district">{t("form.district")} *</label>
-        <select id="f-district" className={input} value={f.district} onChange={(e) => set("district", e.target.value)}>
-          <option value="">—</option>
-          {ODISHA_DISTRICTS.map((d) => (
-            <option key={d.code} value={d.code}>{t(`district.${d.code}`)}</option>
-          ))}
-        </select>
-      </div>
-      <div>
-        <label className={label} htmlFor="f-village">{t("form.village")} *</label>
-        <input id="f-village" className={input} value={f.village} onChange={(e) => set("village", e.target.value)} />
-      </div>
-      <div>
-        <label className={label} htmlFor="f-survey">{t("form.survey_number")}</label>
-        <input id="f-survey" className={input} value={f.survey} onChange={(e) => set("survey", e.target.value)} />
-      </div>
-      <div>
-        <label className={label} htmlFor="f-tenure">{t("form.tenure")} *</label>
-        <select id="f-tenure" className={input} value={f.tenure} onChange={(e) => set("tenure", e.target.value as FormState["tenure"])}>
-          {(["OWNER", "TENANT", "SHARECROPPER"] as const).map((v) => (
-            <option key={v} value={v}>{t(`tenure.${v}`)}</option>
-          ))}
-        </select>
-      </div>
-      <div>
-        <label className={label} htmlFor="f-crop">{t("form.crop_type")} *</label>
-        <select id="f-crop" className={input} value={f.crop} onChange={(e) => set("crop", e.target.value)}>
-          {CROP_TYPES.map((c) => (<option key={c} value={c}>{t(`crop.${c}`)}</option>))}
-        </select>
-      </div>
-      <div>
-        <label className={label} htmlFor="f-claim">{t("form.claim_type")} *</label>
-        <select id="f-claim" className={input} value={f.claim} onChange={(e) => set("claim", e.target.value as FormState["claim"])}>
-          <option value="INSURED_PMFBY">{t("claim.INSURED_PMFBY")}</option>
-          <option value="UNINSURED_RELIEF">{t("claim.UNINSURED_RELIEF")}</option>
-        </select>
-      </div>
-      <div>
-        <label className={label} htmlFor="f-appno">{t("form.insurance_application_no")}</label>
-        <input id="f-appno" className={input} value={f.appNo} onChange={(e) => set("appNo", e.target.value)} />
-      </div>
-      <div>
-        <label className={label} htmlFor="f-damage">{t("form.damage_observed_at")} *</label>
-        <input id="f-damage" type="datetime-local" className={input} value={f.damageAt}
-          onChange={(e) => set("damageAt", e.target.value)} />
-      </div>
-      <div className="grid grid-cols-2 gap-3">
+      <section className="space-y-3 rounded-lg border border-gray-200 bg-gray-50 p-3">
+        <h3 className="text-sm font-bold text-teal-900">{t("form.section.farmer")}</h3>
         <div>
-          <label className={label} htmlFor="f-acres">{t("form.damaged_area_acres")} *</label>
-          <input id="f-acres" type="number" step="0.01" min="0.01" className={input}
-            value={f.acres} onChange={(e) => set("acres", e.target.value)} />
+          <label className={label} htmlFor="f-name">{t("form.farmer_name")} *</label>
+          <input id="f-name" className={input} value={f.name} onChange={(e) => set("name", e.target.value)} />
         </div>
         <div>
-          <label className={label} htmlFor="f-pct">{t("form.estimated_loss_pct")} *</label>
-          <input id="f-pct" type="number" step="1" min="0" max="100" className={input}
-            value={f.pct} onChange={(e) => set("pct", e.target.value)} />
-        </div>
-      </div>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={f.helper} onChange={(e) => set("helper", e.target.checked)} />
-        {t("form.filed_by_helper")}
-      </label>
-
-      {/* Photo slots: WIDE required, CLOSEUP + LANDMARK optional (D3: max 3). */}
-      <div className="space-y-3">
-        <p className={label}>{t("photo.title")}</p>
-        <p className="text-xs text-gray-600">{t("photo.hint")}</p>
-        {SLOT_ORDER.map((kind) => (
-          <PhotoSlot
-            key={kind}
-            kind={kind}
-            photo={photos[kind] ?? null}
-            required={kind === "WIDE"}
-            onPick={onPick}
-            onRemove={onRemove}
-          />
-        ))}
-      </div>
-
-      {/* Consent v2: scrollable full notice, version recorded in the
-          immutable creation payload (consent_at + consent_version). */}
-      <div className="rounded-md border border-teal-700 bg-teal-50 p-3">
-        <p className="text-sm font-semibold text-teal-950">{t("consent.version")}</p>
-        <p className="mt-1 text-xs text-teal-900">{t("consent.scroll_hint")}</p>
-        <div
-          className="mt-2 max-h-40 overflow-y-auto rounded-md border border-gray-300 bg-white p-2 text-sm leading-relaxed text-gray-800"
-          data-testid="consent-notice"
-        >
-          {t("consent.text")}
-        </div>
-        <label className="mt-2 flex min-h-11 items-start gap-2 text-sm font-medium">
+          <label className={label} htmlFor="f-phone">{t("form.phone")} *</label>
           <input
-            type="checkbox"
-            checked={f.consent}
-            onChange={(e) => set("consent", e.target.checked)}
-            className="mt-1"
+            id="f-phone"
+            className={input}
+            inputMode="tel"
+            placeholder={t("form.ph.phone")}
+            value={f.phone}
+            onChange={(e) => set("phone", e.target.value)}
           />
-          <span>{t("consent.agree")}</span>
+        </div>
+        <div>
+          <label className={label} htmlFor="f-district">{t("form.district")} *</label>
+          <select id="f-district" className={input} value={f.district} onChange={(e) => set("district", e.target.value)}>
+            <option value="">—</option>
+            {ODISHA_DISTRICTS.map((d) => (
+              <option key={d.code} value={d.code}>{t(`district.${d.code}`)}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className={label} htmlFor="f-village">{t("form.village")} *</label>
+          <input id="f-village" className={input} value={f.village} onChange={(e) => set("village", e.target.value)} />
+        </div>
+        <div>
+          <label className={label} htmlFor="f-survey">{t("form.survey_number")}</label>
+          <input id="f-survey" className={input} value={f.survey} onChange={(e) => set("survey", e.target.value)} />
+        </div>
+        <div>
+          <label className={label} htmlFor="f-tenure">{t("form.tenure")} *</label>
+          <select id="f-tenure" className={input} value={f.tenure} onChange={(e) => set("tenure", e.target.value as FormState["tenure"])}>
+            {(["OWNER", "TENANT", "SHARECROPPER"] as const).map((v) => (
+              <option key={v} value={v}>{t(`tenure.${v}`)}</option>
+            ))}
+          </select>
+        </div>
+      </section>
+
+      <section className="space-y-3 rounded-lg border border-gray-200 bg-gray-50 p-3">
+        <h3 className="text-sm font-bold text-teal-900">{t("form.section.crop")}</h3>
+        <div>
+          <label className={label} htmlFor="f-crop">{t("form.crop_type")} *</label>
+          <select id="f-crop" className={input} value={f.crop} onChange={(e) => set("crop", e.target.value)}>
+            {CROP_TYPES.map((c) => (<option key={c} value={c}>{t(`crop.${c}`)}</option>))}
+          </select>
+        </div>
+        <div>
+          <label className={label} htmlFor="f-claim">{t("form.claim_type")} *</label>
+          <select id="f-claim" className={input} value={f.claim} onChange={(e) => set("claim", e.target.value as FormState["claim"])}>
+            <option value="INSURED_PMFBY">{t("claim.INSURED_PMFBY")}</option>
+            <option value="UNINSURED_RELIEF">{t("claim.UNINSURED_RELIEF")}</option>
+          </select>
+        </div>
+        <div>
+          <label className={label} htmlFor="f-appno">{t("form.insurance_application_no")}</label>
+          <input id="f-appno" className={input} value={f.appNo} onChange={(e) => set("appNo", e.target.value)} />
+        </div>
+        <div>
+          <label className={label} htmlFor="f-damage">{t("form.damage_observed_at")} *</label>
+          <input id="f-damage" type="datetime-local" className={input} value={f.damageAt}
+            onChange={(e) => set("damageAt", e.target.value)} />
+        </div>
+        <div className="field-pair grid grid-cols-2 gap-3">
+          <div>
+            <label className={label} htmlFor="f-acres">{t("form.damaged_area_acres")} *</label>
+            <input id="f-acres" type="number" step="0.01" min="0.01" className={input}
+              placeholder={t("form.ph.acres")}
+              value={f.acres} onChange={(e) => set("acres", e.target.value)} />
+          </div>
+          <div>
+            <label className={label} htmlFor="f-pct">{t("form.estimated_loss_pct")} *</label>
+            <input id="f-pct" type="number" step="1" min="0" max="100" className={input}
+              placeholder={t("form.ph.pct")}
+              value={f.pct} onChange={(e) => set("pct", e.target.value)} />
+          </div>
+        </div>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={f.helper} onChange={(e) => set("helper", e.target.checked)} />
+          {t("form.filed_by_helper")}
         </label>
-      </div>
+      </section>
+
+      <section className="space-y-3 rounded-lg border border-gray-200 bg-gray-50 p-3">
+        <h3 className="text-sm font-bold text-teal-900">{t("form.section.evidence")}</h3>
+        {/* Photo slots: WIDE required, CLOSEUP + LANDMARK optional (D3: max 3). */}
+        <div className="space-y-3">
+          <p className={label}>{t("photo.title")}</p>
+          <p className="text-xs leading-snug text-gray-600">{t("photo.hint")}</p>
+          <p className="text-xs leading-snug text-gray-600">{t("photo.exif_note")}</p>
+          {SLOT_ORDER.map((kind) => (
+            <PhotoSlot
+              key={kind}
+              kind={kind}
+              photo={photos[kind] ?? null}
+              required={kind === "WIDE"}
+              onPick={onPick}
+              onRemove={onRemove}
+            />
+          ))}
+        </div>
+
+        {/* Consent v2: scrollable full notice, version recorded in the
+            immutable creation payload (consent_at + consent_version). */}
+        <div className="rounded-md border border-teal-700 bg-teal-50 p-3">
+          <p className="text-sm font-semibold text-teal-950">{t("consent.version")}</p>
+          <p className="mt-1 text-xs text-teal-900">{t("consent.scroll_hint")}</p>
+          <div
+            className="mt-2 max-h-40 overflow-y-auto rounded-md border border-gray-300 bg-white p-2 text-sm leading-relaxed text-gray-800"
+            data-testid="consent-notice"
+          >
+            {t("consent.text")}
+          </div>
+          <label className="mt-2 flex min-h-11 items-start gap-2 text-sm font-medium">
+            <input
+              type="checkbox"
+              checked={f.consent}
+              onChange={(e) => set("consent", e.target.checked)}
+              className="mt-1"
+            />
+            <span>{t("consent.agree")}</span>
+          </label>
+        </div>
+      </section>
 
       {message && <p className="rounded-md bg-amber-100 px-3 py-2 text-sm text-amber-900">{message}</p>}
 

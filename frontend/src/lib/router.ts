@@ -7,15 +7,19 @@
  */
 export type Route =
   | { name: "home" }
+  | { name: "report" }
   | { name: "packet"; id: string }
   | { name: "officer" };
 
 export function parsePath(pathname: string): Route {
   const m = /^\/packet\/([A-Za-z0-9-]+)$/.exec(pathname);
   if (m) return { name: "packet", id: m[1] };
-  // Officer console: exact path only, and nothing in the farmer UI links
-  // to it (the URL is the door).
+  // Officer console is a product link (TopNav), not a hidden URL.
   if (/^\/officer\/?$/.test(pathname)) return { name: "officer" };
+  // The report shell is the installed app (PWA start_url). "/" is the
+  // public landing page; anything unrecognised falls through to it so a
+  // stale bookmark never shows a blank screen.
+  if (/^\/report\/?$/.test(pathname)) return { name: "report" };
   return { name: "home" };
 }
 

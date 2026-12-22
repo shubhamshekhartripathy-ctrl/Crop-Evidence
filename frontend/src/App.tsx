@@ -6,35 +6,57 @@ import ReportList from "./components/ReportList";
 import StatusPill from "./components/StatusPill";
 import WipePanel from "./components/WipePanel";
 import EvidencePacket from "./components/EvidencePacket";
+import SiteFooter from "./components/shell/SiteFooter";
+import ToastHost from "./components/shell/ToastHost";
+import TopNav from "./components/shell/TopNav";
 import { requestPersistentStorage } from "./db";
-import { parsePath, onNavigate, type Route } from "./lib/router";
-import { LOCALE_LABELS, useI18n, type Locale } from "./lib/i18n";
+import { useI18n } from "./lib/i18n";
+import { parsePath, navigate, onNavigate, type Route } from "./lib/router";
 
 // Officer console is a separate chunk: it (and any map code it pulls in)
 // never lands in the farmer's main bundle or the 650 KiB precache budget.
 const OfficerShell = lazy(() =>
   import("./components/officer/OfficerShell").catch(() => ({
-    // Offline reload: the chunk is excluded from the SW precache on
-    // purpose (globIgnores) - render nothing instead of crashing React.
     default: () => <></>,
   })),
 );
 
 // Demo toolbar (phase 6): only mounts with ?demo=1, and only as its own
-// chunk - workbox.globIgnores keeps it (and any Demo* css) out of the
-// farmer's precache budget entirely (four-way isolation, D14 pattern).
+// chunk - workbox.globIgnores keeps it out of the farmer precache.
 const DemoToolbar = lazy(() =>
   import("./components/demo/DemoToolbar").catch(() => ({
-    // Same offline-degradation rule as OfficerShell (see above).
     default: () => <></>,
   })),
 );
 
+// Public landing page (Tier 1). Own chunk, excluded from the precache
+// (globIgnores: Landing*). The installed PWA opens /report, not this page.
+const LandingPage = lazy(() =>
+  import("./components/landing/LandingPage").catch(() => ({
+    default: LandingUnavailable,
+  })),
+);
+
+function LandingUnavailable() {
+  const { t } = useI18n();
+  return (
+    <div className="p-6">
+      <p className="text-sm text-gray-700">{t("landing.unavailable")}</p>
+      <button
+        type="button"
+        data-testid="landing-fallback"
+        onClick={() => navigate("/report")}
+        className="mt-3 min-h-11 rounded-md bg-teal-700 px-4 py-2 text-sm font-semibold text-white"
+      >
+        {t("nav.report")}
+      </button>
+    </div>
+  );
+}
+
 export default function App() {
-  const { t, locale, setLocale } = useI18n();
+  const { t } = useI18n();
   const [tab, setTab] = useState<"form" | "list" | "data">("form");
-  // One source of truth: location.pathname, re-derived on popstate AND on
-  // our own navigate() events (pushState does not fire popstate).
   const [route, setRoute] = useState<Route>(() =>
     typeof window === "undefined" ? { name: "home" } : parsePath(window.location.pathname),
   );
@@ -44,44 +66,34 @@ export default function App() {
     return onNavigate(() => setRoute(parsePath(window.location.pathname)));
   }, []);
 
-  const languageSelect = (
-    <select
-      aria-label="Language"
-      className="min-h-11 rounded-md border border-gray-300 px-2 py-1 text-sm"
-      value={locale}
-      onChange={(e) => setLocale(e.target.value as Locale)}
-    >
-      {(Object.keys(LOCALE_LABELS) as Locale[]).map((l) => (
-        <option key={l} value={l}>
-          {LOCALE_LABELS[l]}
-        </option>
-      ))}
-    </select>
-  );
+  const demoOn =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("demo") === "1";
 
-  // Officer console: its own shell (English-only, no farmer chrome).
   if (route.name === "officer") {
     return (
-      <Suspense
-        fallback={
-          <p className="p-6 text-sm text-gray-600" data-testid="officer-loading">
-            Loading…
-          </p>
-        }
-      >
-        <OfficerShell />
-      </Suspense>
+      <>
+        <TopNav showLanguage={false} />
+        <DemoBanner />
+        <Suspense
+          fallback={
+            <p className="p-6 text-sm text-gray-600" data-testid="officer-loading">
+              Loading…
+            </p>
+          }
+        >
+          <OfficerShell />
+        </Suspense>
+        <ToastHost />
+      </>
     );
   }
 
-  // Packet route: minimal chrome (print hides the header) so the printed
-  // page contains the packet only.
   if (route.name === "packet") {
     return (
-      <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-white">
+      <div className="app-frame mx-auto flex min-h-dvh max-w-md flex-col bg-white">
         <header className="flex items-center justify-between gap-2 border-b border-gray-200 px-4 py-3">
           <h1 className="text-lg font-bold leading-tight text-teal-900">{t("app.title")}</h1>
-          {languageSelect}
         </header>
         <main className="flex-1">
           <EvidencePacket reportId={route.id} />
@@ -90,51 +102,58 @@ export default function App() {
     );
   }
 
-  const demoOn =
-    typeof window !== "undefined" &&
-    new URLSearchParams(window.location.search).get("demo") === "1";
-
   return (
-    <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-white">
+    <div className="app-frame mx-auto flex min-h-dvh max-w-md flex-col bg-white">
+      <TopNav />
       <DemoBanner />
-      <header className="flex items-center justify-between gap-2 border-b border-gray-200 px-4 py-3">
-        <h1 className="text-lg font-bold leading-tight text-teal-900">{t("app.title")}</h1>
-        {languageSelect}
-      </header>
-
-      <div className="flex gap-2 overflow-x-auto px-4 pt-3">
-        {(["form", "list", "data"] as const).map((tabId) => (
-          <button
-            key={tabId}
-            type="button"
-            onClick={() => setTab(tabId)}
-            className={`min-h-11 whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-semibold ${
-              tab === tabId ? "bg-teal-700 text-white" : "bg-gray-100 text-gray-700"
-            }`}
-          >
-            {tabId === "form"
-              ? t("nav.form")
-              : tabId === "list"
-                ? t("nav.list")
-                : t("nav.data")}
-          </button>
-        ))}
-      </div>
-
-      <main className="flex-1 space-y-6 px-4 py-4">
-        {tab === "form" && <Disclaimer />}
-        {tab === "form" ? <ReportForm /> : tab === "list" ? <ReportList /> : <WipePanel />}
-      </main>
-
-      <footer className="sticky bottom-0 border-t border-gray-200 bg-white px-4 py-2">
-        <StatusPill />
-      </footer>
-
+      {route.name === "home" ? (
+        <Suspense
+          fallback={
+            <p className="p-6 text-sm text-gray-600" data-testid="landing-loading">
+              Loading…
+            </p>
+          }
+        >
+          <LandingPage />
+        </Suspense>
+      ) : (
+        <>
+          <div className="flex gap-2 overflow-x-auto px-4 pt-3">
+            {(["form", "list", "data"] as const).map((tabId) => (
+              <button
+                key={tabId}
+                type="button"
+                onClick={() => setTab(tabId)}
+                className={`min-h-11 whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-semibold ${
+                  tab === tabId ? "bg-teal-700 text-white" : "bg-gray-100 text-gray-700"
+                }`}
+              >
+                {tabId === "form" ? t("nav.form") : tabId === "list" ? t("nav.list") : t("nav.data")}
+              </button>
+            ))}
+          </div>
+          <main className="flex-1 space-y-6 px-4 py-4">
+            {tab === "form" && <Disclaimer />}
+            {tab === "form" ? (
+              <ReportForm />
+            ) : tab === "list" ? (
+              <ReportList onCreate={() => setTab("form")} />
+            ) : (
+              <WipePanel />
+            )}
+          </main>
+          <SiteFooter />
+          <footer className="sticky bottom-0 border-t border-gray-200 bg-white px-4 py-2">
+            <StatusPill />
+          </footer>
+        </>
+      )}
       {demoOn && (
         <Suspense fallback={null}>
           <DemoToolbar />
         </Suspense>
       )}
+      <ToastHost />
     </div>
   );
 }

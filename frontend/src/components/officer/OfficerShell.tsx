@@ -27,7 +27,7 @@ export default function OfficerShell() {
 
   if (!authed) {
     return (
-      <div className="mx-auto min-h-dvh max-w-md bg-gray-50 px-4 py-8">
+      <div className="app-frame mx-auto min-h-dvh max-w-md bg-gray-50 px-4 py-8">
         <OfficerLogin onLogin={() => setAuthed(true)} />
       </div>
     );
@@ -39,7 +39,7 @@ export default function OfficerShell() {
       : "min-h-11 rounded-md border border-gray-400 bg-white px-4 py-1.5 text-sm font-semibold";
 
   return (
-    <div className="mx-auto min-h-dvh max-w-6xl bg-gray-50">
+    <div className="app-frame mx-auto min-h-dvh max-w-6xl bg-gray-50">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-teal-800 bg-white px-4 py-3">
         <h1 className="text-lg font-bold text-teal-900">
           Crop Evidence — Officer Dashboard

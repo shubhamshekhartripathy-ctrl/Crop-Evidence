@@ -23,7 +23,7 @@ interface Row {
  *     device-clock labelled until a server receipt exists, tap -> packet.
  *  2. The zero-PII server /summary demo list (Phase 1 privacy rule intact).
  */
-export default function ReportList() {
+export default function ReportList({ onCreate }: { onCreate?: () => void }) {
   const { t, locale } = useI18n();
   const [rows, setRows] = useState<Row[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -54,7 +54,25 @@ export default function ReportList() {
       {/* 1. My reports — this device's drafts, with computed 72h state. */}
       <div className="space-y-3">
         <h2 className="text-xl font-bold">{t("list.my_reports")}</h2>
-        {mine.length === 0 && <p className="text-sm text-gray-600">{t("list.mine_empty")}</p>}
+        {mine.length === 0 && (
+          <div className="rounded-lg border border-gray-200 p-4" data-testid="list-empty-card">
+            <p className="text-sm text-gray-700" data-testid="list-empty">
+              {typeof navigator !== "undefined" && navigator.onLine
+                ? t("list.mine_empty")
+                : t("list.offline_empty")}
+            </p>
+            {onCreate && (
+              <button
+                type="button"
+                onClick={onCreate}
+                data-testid="list-create"
+                className="mt-3 min-h-11 rounded-md bg-teal-700 px-4 py-2 text-sm font-semibold text-white"
+              >
+                {t("nav.form")}
+              </button>
+            )}
+          </div>
+        )}
         {mine.map((d) => {
           const payload = d.payload as Record<string, unknown>;
           const claimType = String(payload.claim_type ?? "UNINSURED_RELIEF");
@@ -123,7 +141,11 @@ export default function ReportList() {
         {failed && (
           <p className="rounded-md bg-amber-100 px-3 py-2 text-sm">{t("list.unavailable")}</p>
         )}
-        {rows && rows.length === 0 && <p className="text-sm text-gray-600">{t("list.empty")}</p>}
+        {rows && rows.length === 0 && (
+          <div className="rounded-lg border border-gray-200 p-4" data-testid="server-empty-card">
+            <p className="text-sm text-gray-700">{t("list.empty")}</p>
+          </div>
+        )}
         {rows?.map((r) => (
           <div key={r.id} className="rounded-md border border-gray-200 p-3 text-sm">
             <div className="flex justify-between">

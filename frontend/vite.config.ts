@@ -23,7 +23,9 @@ export default defineConfig({
         theme_color: "#0f766e",
         background_color: "#ffffff",
         display: "standalone",
-        start_url: ".",
+        // The installed app opens the report shell, not the
+        // marketing landing page (Tier 1).
+        start_url: "/report",
         icons: [
           { src: "icons/icon-192.png", sizes: "192x192", type: "image/png" },
           { src: "icons/icon-512.png", sizes: "512x512", type: "image/png" },
@@ -40,8 +42,13 @@ export default defineConfig({
         // Officer route + map chunks (js AND css) and the ?demo=1 toolbar
         // are online-only / reviewer-only tools: keep them out of the
         // farmer's 650 KiB precache budget entirely (phase 6: +Demo*).
-        globIgnores: ["**/Officer*", "**/leaflet*", "**/Demo*"],
+        // Landing page and webcam modal are lazy chunks too
+        // (Tier 1) — keep them out of the farmer precache budget.
+        globIgnores: ["**/Officer*", "**/leaflet*", "**/Demo*", "**/Landing*", "**/Webcam*"],
         navigateFallback: "index.html",
+        // Never let the SPA fallback swallow API calls (a precached
+        // index.html answer would hide a real 404/401 from the client).
+        navigateFallbackDenylist: [/^\/api\//],
         cleanupOutdatedCaches: true,
         runtimeCaching: [
           {

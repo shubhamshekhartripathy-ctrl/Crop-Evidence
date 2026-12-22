@@ -10,6 +10,15 @@
       content="Offline-first crop damage evidence companion. Not an official report."
     />
     <title>Crop Damage Evidence Companion</title>
+    <!-- Upright before CSS loads. Do not name "Noto Sans" here — on Windows
+         Chrome that local family renders Regular as italic. -->
+    <style>
+      html, body, button, input, select, textarea, label, h1, h2, h3 {
+        font-style: normal;
+        font-synthesis: none;
+        font-family: system-ui, "Segoe UI", sans-serif;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>
