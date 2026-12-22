@@ -15,6 +15,7 @@
 */
 import { db, type OutboxRow, type Receipt } from "../db";
 import * as api from "./api";
+import Dexie from "dexie";
 
 export type SyncPhase = "idle" | "running" | "error";
 export interface SyncNotice {
@@ -107,18 +108,21 @@ export async function pendingWakeDelayMs(): Promise<number | null> {
   return min === null ? null : Math.max(0, min - Date.now());
 }
 
-function armWakeTimer(): void {
+async function armWakeTimer(): Promise<void> {
   if (wakeTimer !== null) {
     clearTimeout(wakeTimer);
     wakeTimer = null;
   }
-  void pendingWakeDelayMs().then((delay) => {
-    if (delay === null) return;
-    wakeTimer = setTimeout(() => {
-      wakeTimer = null;
-      void runSync();
-    }, delay + 20);
-  });
+  const delay = await pendingWakeDelayMs();
+  if (delay === null || delay > 2_147_483_647) return;
+  wakeTimer = setTimeout(() => {
+    wakeTimer = null;
+    if (!db.isOpen()) return;
+    void runSync().catch((error: unknown) => {
+      if (error instanceof Dexie.DatabaseClosedError) return;
+      throw error;
+    });
+  }, delay + 20);
 }
 
 /** Install once from main.tsx (idempotent, safe under StrictMode). */
@@ -218,7 +222,7 @@ async function flush(opts: RunSyncOptions = {}): Promise<void> {
     }
   }
   await markFullySynced();
-  armWakeTimer(); // schedule the next retry wake (phase 6, D27)
+  await armWakeTimer(); // schedule the next retry wake (phase 6, D27)
   await emit("idle");
   emitSyncEvent({ kind: "idle" });
 }

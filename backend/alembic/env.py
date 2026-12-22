@@ -35,10 +35,20 @@ config.set_main_option(
 target_metadata = Base.metadata
 
 _PROTECTED_TABLES = {"spatial_ref_sys"}
+_PROTECTED_SCHEMAS = {"tiger", "topology"}
+
+
+def _object_schema(object):
+    schema = getattr(object, "schema", None)
+    if schema is None:
+        schema = getattr(getattr(object, "table", None), "schema", None)
+    return schema
 
 
 def include_object(object, name, type_, reflected, compare_to):
     """Exclude PostGIS/Tiger bookkeeping tables from autogenerate diffs."""
+    if _object_schema(object) in _PROTECTED_SCHEMAS:
+        return False
     if type_ == "table" and name is not None:
         if name in _PROTECTED_TABLES:
             return False
