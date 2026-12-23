@@ -13,9 +13,10 @@
 * Server idempotency is the real protection - this runner is best-effort
   scheduling guarded by Web Locks (in-memory fallback).
 */
-import { db, type OutboxRow, type Receipt } from "../db";
+import { db, type OutboxRow, type PhotoRow, type Receipt } from "../db";
 import * as api from "./api";
 import Dexie from "dexie";
+import { getDeviceFix, shouldBackfill } from "./geo";
 
 export type SyncPhase = "idle" | "running" | "error";
 export interface SyncNotice {
@@ -174,7 +175,22 @@ export async function runSync(opts: RunSyncOptions = {}): Promise<void> {
   }
 }
 
+function dbClosed(err: unknown): boolean {
+  const name = err instanceof Error ? err.name : "";
+  return name === "DatabaseClosedError" || String(err).includes("DatabaseClosedError");
+}
+
 async function flush(opts: RunSyncOptions = {}): Promise<void> {
+  try {
+    await flushInner(opts);
+  } catch (err) {
+    // A test (or a page unload) can close IndexedDB while a flush is in
+    // flight. That is not a sync failure to surface.
+    if (!dbClosed(err)) throw err;
+  }
+}
+
+async function flushInner(opts: RunSyncOptions = {}): Promise<void> {
   if (opts.ignoreBackoff) {
     // Reset pending backoff gates to "due now" (online event only).
     await db.outbox
@@ -262,28 +278,35 @@ async function runOp(op: OutboxRow): Promise<void> {
 
   if (op.type === "create") {
     const res = await api.putReport(draft.id, draft.token, draft.payload);
-    await handleResult(op, draft.id, res.status, res.body, res.networkError);
+    await handleResult(op, draft.id, res.status, res.body, res.networkError, res.retryAfterMs);
   } else if (op.type === "photo" && op.photoId) {
-    const photo = await db.photos.get(op.photoId);
+    let photo = await db.photos.get(op.photoId);
     if (!photo) {
       await db.outbox.update(op.seq!, { done: 1 });
       return;
     }
+    photo = await attachLateDeviceFix(photo);
     const form = new FormData();
     form.append("file", photo.blob, "photo.jpg");
     form.append("kind", photo.kind);
     form.append("client_sha256", photo.clientSha256);
     form.append("capture_source", photo.captureSource);
+    form.append("location_source", photo.locationSource ?? (photo.lat != null ? "exif" : "none"));
     if (photo.capturedAt) form.append("captured_at", photo.capturedAt);
     if (photo.gpsAccuracyM != null) form.append("gps_accuracy_m", String(photo.gpsAccuracyM));
     if (photo.lat != null) form.append("location_lat", String(photo.lat));
     if (photo.lon != null) form.append("location_lon", String(photo.lon));
+    if (photo.locationFixAt) form.append("location_fix_at", photo.locationFixAt);
 
     const res = await api.putPhoto(draft.id, photo.id, draft.token, form);
     if (res.status === 200 || res.status === 201) {
+      // A lossless strip makes server_sha256 differ from client_sha256.
+      // That is success. SHA256_MISMATCH is only the 422 code below.
+      const stored = (res.body ?? {}) as { server_sha256?: string };
+      void stored.server_sha256;
       await db.photos.update(photo.id, { state: "synced" });
     }
-    await handleResult(op, draft.id, res.status, res.body, res.networkError);
+    await handleResult(op, draft.id, res.status, res.body, res.networkError, res.retryAfterMs);
   } else if (op.type === "submit") {
     const photoIds = op.photoIds ?? [];
     const res = await api.putSubmit(draft.id, draft.token, photoIds);
@@ -291,13 +314,13 @@ async function runOp(op: OutboxRow): Promise<void> {
       // Persist the receipt BEFORE anything is called "synced".
       await db.drafts.update(draft.id, { receipt: res.body as Receipt });
     }
-    await handleResult(op, draft.id, res.status, res.body, res.networkError);
+    await handleResult(op, draft.id, res.status, res.body, res.networkError, res.retryAfterMs);
   } else if (op.type === "intimation" && op.intimation) {
     const res = await api.patchIntimation(draft.id, draft.token, {
       intimated_at: op.intimation.intimatedAt,
       docket_number: op.intimation.docketNumber,
     });
-    await handleResult(op, draft.id, res.status, res.body, res.networkError);
+    await handleResult(op, draft.id, res.status, res.body, res.networkError, res.retryAfterMs);
   }
 }
 
@@ -307,12 +330,29 @@ interface ErrorBody {
   missing_photo_ids?: string[];
 }
 
+/** If a device fix arrived after the photo was saved, attach it before upload.
+ *  Never overwrites an EXIF point or a fix already chosen. */
+async function attachLateDeviceFix(photo: PhotoRow): Promise<PhotoRow> {
+  const fix = getDeviceFix();
+  if (!fix || !shouldBackfill(photo)) return photo;
+  const patch = {
+    lat: fix.latitude,
+    lon: fix.longitude,
+    gpsAccuracyM: fix.accuracy_m ?? undefined,
+    locationFixAt: fix.location_fix_at,
+    locationSource: "device" as const,
+  };
+  await db.photos.update(photo.id, patch);
+  return { ...photo, ...patch };
+}
+
 async function handleResult(
   op: OutboxRow,
   reportId: string,
   status: number,
   body: unknown,
   networkError: boolean,
+  retryAfterMs: number | null = null,
 ): Promise<void> {
   const err = (body ?? {}) as ErrorBody;
   emitSyncEvent({
@@ -354,7 +394,7 @@ async function handleResult(
   }
 
   if (networkError || status === 0 || status === 429 || status >= 500) {
-    await scheduleRetry(op, status, "network");
+    await scheduleRetry(op, status, "network", status === 429 ? retryAfterMs : null);
     return;
   }
 
@@ -427,9 +467,18 @@ async function park(op: OutboxRow, reportId: string, status: number, code: strin
   });
 }
 
-async function scheduleRetry(op: OutboxRow, status: number, code: string): Promise<void> {
+async function scheduleRetry(
+  op: OutboxRow,
+  status: number,
+  code: string,
+  retryAfterMs: number | null = null,
+): Promise<void> {
   const attempts = op.attempts + 1;
-  const delayMs = backoffDelayMs(attempts);
+  const backoff = backoffDelayMs(attempts);
+  const delayMs =
+    retryAfterMs != null && Number.isFinite(retryAfterMs)
+      ? Math.max(backoff, retryAfterMs)
+      : backoff;
   await db.outbox.update(op.seq!, {
     attempts,
     lastStatus: status,

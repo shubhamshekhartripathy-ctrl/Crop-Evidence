@@ -115,6 +115,8 @@ export interface ReportListItem {
   is_seed: boolean;
   map_lat: number | null;
   map_lon: number | null;
+  /** Masked to null when the server hides a sample-only verdict. */
+  flood_signal?: string | null;
   /** Phase 5: photos with countable advisory trust flags (EXIF missing never counts). */
   trust_flag_count: number;
 }
@@ -148,6 +150,7 @@ export interface PhotoTrustFlags {
   outside_odisha?: boolean;
   /** Phase 6: near-flat dHash — informational only, never counted. */
   low_entropy?: boolean;
+  metadata_stripped?: boolean;
 }
 
 export type FloodSignal =
@@ -205,6 +208,7 @@ export interface ReportDetail extends ReportListItem {
   audit_chain_valid: boolean;
   /** Phase 5: flood signal (first submit, event-scoped) + trust block. */
   flood_signal: FloodSignal | null;
+  clock_skew_ms?: number | null;
   trust: TrustInfo;
 }
 

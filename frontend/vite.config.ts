@@ -13,7 +13,9 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["favicon.svg", "icons/*.png"],
+      // Do not also list favicon/icons here. globPatterns already precaches
+      // svg/png, and includeAssets was inserting a second copy of each
+      // (about 20 KiB counted twice against the 650 KiB budget).
       manifest: {
         name: "Crop Damage Evidence Companion",
         short_name: "Crop Evidence",
@@ -44,7 +46,16 @@ export default defineConfig({
         // farmer's 650 KiB precache budget entirely (phase 6: +Demo*).
         // Landing page and webcam modal are lazy chunks too
         // (Tier 1) — keep them out of the farmer precache budget.
-        globIgnores: ["**/Officer*", "**/leaflet*", "**/Demo*", "**/Landing*", "**/Webcam*"],
+        globIgnores: [
+          "**/Officer*",
+          "**/leaflet*",
+          "**/Demo*",
+          "**/Landing*",
+          "**/Webcam*",
+          // The manifest plugin injects these. Globbing public/icons as well
+          // listed each PNG twice in sw.js and counted ~20 KiB twice.
+          "**/icons/**",
+        ],
         navigateFallback: "index.html",
         // Never let the SPA fallback swallow API calls (a precached
         // index.html answer would hide a real 404/401 from the client).

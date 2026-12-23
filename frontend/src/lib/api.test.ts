@@ -77,7 +77,7 @@ describe("demo fault short-circuits (no hook = zero cost)", () => {
     setDemoFaultHook(() => ({ kind: "offline" }));
 
     const res = await putReport("r1", "tok", {});
-    expect(res).toEqual({ status: 0, body: null, networkError: true });
+    expect(res).toEqual({ status: 0, body: null, networkError: true, retryAfterMs: null });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(getLastRequest()).toBeNull(); // failed attempts never record
   });

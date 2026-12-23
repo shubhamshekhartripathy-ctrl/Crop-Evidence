@@ -5,6 +5,9 @@ import { compressImage } from "../lib/image";
 import { parseExif, type ExifResult } from "../lib/exif";
 import { sha256Hex, newClientId, newUploadToken } from "../lib/crypto";
 import { CONSENT_VERSION } from "../lib/constants";
+import { chooseLocation, getDeviceFix, shouldBackfill } from "../lib/geo";
+import { compute72hStatus } from "../lib/window72h";
+import GuidancePanel from "./GuidancePanel";
 import { getActiveEvent, type ActiveEvent } from "../lib/events";
 import { useI18n } from "../lib/i18n";
 import PhotoSlot, { type SlotPhoto } from "./PhotoSlot";
@@ -182,6 +185,11 @@ export default function ReportForm() {
         const id = photoIds.current[kind]!;
         keep.add(id);
         const exif = exifRef.current[kind];
+        const chosen = chooseLocation({
+          exifLat: exif?.lat,
+          exifLon: exif?.lon,
+          device: getDeviceFix(),
+        });
         await db.photos.put({
           id,
           reportId: ids.current.id,
@@ -190,18 +198,36 @@ export default function ReportForm() {
           clientSha256: p.sha,
           captureSource,
           state: "pending",
+          locationSource: chosen.location_source,
           // EXIF-only values: absent EXIF leaves these undefined (D4 - the
-          // device clock is never used to fill them in).
+          // device clock is never used to fill capturedAt).
           ...(exif?.capturedAt
             ? { capturedAt: exif.capturedAt, exifCapturedAt: exif.capturedAt }
             : {}),
-          ...(exif?.lat != null ? { lat: exif.lat } : {}),
-          ...(exif?.lon != null ? { lon: exif.lon } : {}),
+          ...(chosen.lat != null ? { lat: chosen.lat } : {}),
+          ...(chosen.lon != null ? { lon: chosen.lon } : {}),
+          ...(chosen.accuracy_m != null ? { gpsAccuracyM: chosen.accuracy_m } : {}),
+          ...(chosen.location_fix_at ? { locationFixAt: chosen.location_fix_at } : {}),
         } satisfies PhotoRow);
       }
       const stale = await db.photos.where("reportId").equals(ids.current.id).toArray();
       for (const row of stale) {
         if (!keep.has(row.id)) await db.photos.delete(row.id);
+      }
+      // A fix that arrived after the slot was filled, before submit.
+      const fix = getDeviceFix();
+      if (fix) {
+        const rows = await db.photos.where("reportId").equals(ids.current.id).toArray();
+        for (const row of rows) {
+          if (!shouldBackfill(row)) continue;
+          await db.photos.update(row.id, {
+            lat: fix.latitude,
+            lon: fix.longitude,
+            gpsAccuracyM: fix.accuracy_m ?? undefined,
+            locationFixAt: fix.location_fix_at,
+            locationSource: "device",
+          });
+        }
       }
       return true;
     } catch (err) {
@@ -272,6 +298,18 @@ export default function ReportForm() {
         <p className="rounded-md bg-gray-100 px-3 py-2 text-sm text-gray-700" data-testid="active-event">
           {eventLabel(event)}
         </p>
+      )}
+      {f.claim === "INSURED_PMFBY" && f.damageAt && !Number.isNaN(new Date(f.damageAt).getTime()) && (
+        <GuidancePanel
+          status={compute72hStatus(
+            "INSURED_PMFBY",
+            new Date(f.damageAt).toISOString(),
+            null,
+            new Date(),
+          )}
+          source="device"
+          damageObservedAt={new Date(f.damageAt).toISOString()}
+        />
       )}
 
       <section className="space-y-3 rounded-lg border border-gray-200 bg-gray-50 p-3">

@@ -252,7 +252,7 @@ def _insert_one(db: Session, storage, spec: dict, data: bytes, now: datetime) ->
     if spec["time_mismatch"] and flag != "CAPTURED_BEFORE_DAMAGE":
         raise RuntimeError(f"time-mismatch photo flagged {flag}, expected CAPTURED_BEFORE_DAMAGE")
 
-    signal = evaluate_flood_signal(db, SEED_EVENT_ID, [(lat, lon)])
+    signal = evaluate_flood_signal(db, SEED_EVENT_ID, [(lat, lon)], ignore_sample=False)
     if signal != spec["expect_signal"]:
         raise RuntimeError(f"{spec['role']} flood signal {signal} != {spec['expect_signal']}")
 
@@ -346,9 +346,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"created": 0, "skipped": 0, "refused": "demo_mode_off"}))
         return 2
 
-    from .db import SessionLocal
+    from .db import DatabaseUrlError, SessionLocal
 
-    db = SessionLocal()
+    try:
+        db = SessionLocal()
+    except DatabaseUrlError:
+        print(json.dumps({"created": 0, "skipped": 0, "refused": "database_url_empty"}))
+        return 2
     try:
         stats = seed_demo(db, force=args.force)
     finally:

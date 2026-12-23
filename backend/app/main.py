@@ -31,7 +31,7 @@ app.add_middleware(
     allow_origins=settings.cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "PUT", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "X-Upload-Token", "Authorization", "X-Request-ID"],
+    allow_headers=["Content-Type", "X-Upload-Token", "Authorization", "X-Request-ID", "X-Client-Time"],
 )
 
 # Request-ID runs outermost so every response (incl. CORS preflights) echoes it.

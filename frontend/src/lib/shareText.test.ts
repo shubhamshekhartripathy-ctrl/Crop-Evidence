@@ -30,6 +30,9 @@ describe("shareText", () => {
     expect(text).toContain("Server receipt: received");
     expect(text).toContain("abcdef012345");
     expect(text).toContain("72 hours");
+    expect(text).toContain("Crop Insurance App");
+    expect(text).toContain("geotagged photos");
+    expect(text).toContain("area-based");
 
     expect(text).not.toContain(FULL_SHA);
     expect(text).not.toContain("9990001112");

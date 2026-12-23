@@ -150,9 +150,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    from .db import SessionLocal
+    from .db import DatabaseUrlError, SessionLocal
 
-    db = SessionLocal()
+    try:
+        db = SessionLocal()
+    except DatabaseUrlError:
+        print(json.dumps({"refused": "database_url_empty"}))
+        return 2
     try:
         stats = purge_expired_demo_data(
             db,

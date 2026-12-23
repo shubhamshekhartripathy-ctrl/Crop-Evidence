@@ -138,6 +138,15 @@ export default function OfficerDetail({ reportId, onBack, onDeleted }: Props) {
 
   return (
     <section className="space-y-4" data-testid="officer-detail">
+      {detail.clock_skew_ms != null && Math.abs(detail.clock_skew_ms) > 5 * 60 * 1000 && (
+        <p
+          role="status"
+          data-testid="clock-skew-warning"
+          className="rounded-md border border-amber-400 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-950"
+        >
+          {UI.clockSkewWarning}
+        </p>
+      )}
       <div className="flex items-center gap-3">
         <button
           type="button"
@@ -301,7 +310,7 @@ export default function OfficerDetail({ reportId, onBack, onDeleted }: Props) {
             <span className="rounded bg-teal-100 px-2 py-0.5 font-bold text-teal-900">
               {detail.flood_signal
                 ? (UI.floodLegend[detail.flood_signal] ?? detail.flood_signal)
-                : "—"}
+                : UI.floodLegend.NO_FLOOD_LAYER}
             </span>
             {detail.flood_signal === "OUTSIDE_FLOOD_ZONE" && (
               <p className="mt-1 text-xs text-gray-600" data-testid="flood-outside-note">
@@ -322,7 +331,7 @@ export default function OfficerDetail({ reportId, onBack, onDeleted }: Props) {
               // here, never incremented into trust_flag_count.
               .filter(
                 ({ f }) =>
-                  f.time || f.district_far || f.outside_odisha || f.low_entropy,
+                  f.time || f.district_far || f.outside_odisha || f.low_entropy || f.metadata_stripped,
               );
             if (flagged.length === 0) {
               return (
@@ -342,6 +351,7 @@ export default function OfficerDetail({ reportId, onBack, onDeleted }: Props) {
                     {f.district_far && ` — ${UI.flagDistrictFar} (${f.district_km} km)`}
                     {f.outside_odisha && ` — ${UI.flagOutsideOdisha}`}
                     {f.low_entropy && ` — ${UI.flagLowEntropy}`}
+                    {f.metadata_stripped && ` — ${UI.metadataStripped}`}
                   </li>
                 ))}
               </ul>

@@ -1,9 +1,16 @@
-"""Engine, session factory, declarative base."""
+"""Engine, session factory, declarative base.
+
+The engine is created on first use, not at import. An empty ``DATABASE_URL``
+must not crash ``import app.db`` or ``python -m app.purge`` before ``main``
+can refuse it. ``Base`` stays importable so Alembic can load metadata without
+opening a connection.
+"""
 from __future__ import annotations
 
 from collections.abc import Generator
 
 from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import settings
@@ -13,8 +20,52 @@ class Base(DeclarativeBase):
     pass
 
 
-engine = create_engine(settings.database_url, pool_pre_ping=True)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+class DatabaseUrlError(RuntimeError):
+    """``DATABASE_URL`` is empty or has no scheme. Callers exit 2."""
+
+    def __init__(self) -> None:
+        super().__init__("database_url_empty")
+
+
+def database_url_usable(url: str | None) -> bool:
+    if url is None:
+        return False
+    stripped = url.strip()
+    return bool(stripped) and "://" in stripped
+
+
+_engine: Engine | None = None
+_session_factory: sessionmaker[Session] | None = None
+
+
+def reset_engine() -> None:
+    """Drop a cached engine. Tests use this after changing ``DATABASE_URL``."""
+    global _engine, _session_factory
+    if _engine is not None:
+        _engine.dispose()
+    _engine = None
+    _session_factory = None
+
+
+def get_engine() -> Engine:
+    """Open the engine on first use. Empty URL raises ``DatabaseUrlError``."""
+    global _engine
+    if _engine is None:
+        url = settings.database_url
+        if not database_url_usable(url):
+            raise DatabaseUrlError()
+        _engine = create_engine(url, pool_pre_ping=True)
+    return _engine
+
+
+def SessionLocal() -> Session:
+    """One session. Same call shape as the old sessionmaker instance."""
+    global _session_factory
+    if _session_factory is None:
+        _session_factory = sessionmaker(
+            bind=get_engine(), autoflush=False, expire_on_commit=False
+        )
+    return _session_factory()
 
 
 def get_db() -> Generator[Session, None, None]:

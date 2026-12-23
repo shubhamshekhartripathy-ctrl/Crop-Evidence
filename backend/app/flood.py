@@ -119,13 +119,34 @@ def insert_zone(
     return zid
 
 
-def count_zones(db: Session, event_id: str) -> int:
-    return int(
-        db.scalar(
-            select(func.count()).select_from(FloodZone).where(FloodZone.event_id == event_id)
+def count_zones(db: Session, event_id: str, *, include_sample: bool = True) -> int:
+    stmt = select(func.count()).select_from(FloodZone).where(FloodZone.event_id == event_id)
+    if not include_sample:
+        stmt = stmt.where(FloodZone.is_sample.is_(False))
+    return int(db.scalar(stmt) or 0)
+
+
+def events_with_non_sample_zones(db: Session, event_ids: list[str]) -> set[str]:
+    """Event ids that have at least one zone with ``is_sample`` false."""
+    if not event_ids:
+        return set()
+    rows = db.scalars(
+        select(FloodZone.event_id).where(
+            FloodZone.event_id.in_(event_ids),
+            FloodZone.is_sample.is_(False),
         )
-        or 0
-    )
+    ).all()
+    return set(rows)
+
+
+def _sample_sql(ignore_sample: bool) -> str:
+    return " AND is_sample = :not_sample" if ignore_sample else ""
+
+
+def _sample_params(ignore_sample: bool, params: dict) -> dict:
+    if ignore_sample:
+        return {**params, "not_sample": False}
+    return params
 
 
 def ensure_sample_zones(db: Session, event_id: str) -> int:
@@ -141,29 +162,34 @@ def ensure_sample_zones(db: Session, event_id: str) -> int:
     return len(SAMPLE_ZONES)
 
 
-def zones_geojson(db: Session, event_id: str) -> list[dict]:
+def zones_geojson(db: Session, event_id: str, *, include_sample: bool = True) -> list[dict]:
     """GeoJSON Features for one event.
 
     PostgreSQL: ``ST_AsGeoJSON(ST_Multi(ST_SimplifyPreserveTopology(geom, 0.001)))``
     (~100 m at this latitude - keeps payloads small without collapsing the
     shape). SQLite: the stored GeoJSON verbatim (already coarse).
+
+    ``include_sample=False`` hides the hand-drawn layer (DEMO_MODE off).
     """
+    ignore = not include_sample
+    clause = _sample_sql(ignore)
+    params = _sample_params(ignore, {"e": event_id})
     if _pg(db):
         rows = db.execute(
             text(
                 "SELECT id, name, source, is_sample, "
                 "ST_AsGeoJSON(ST_Multi(ST_SimplifyPreserveTopology(geom::geometry, 0.001))) AS gj "
-                "FROM flood_zones WHERE event_id = :e ORDER BY name"
+                "FROM flood_zones WHERE event_id = :e" + clause + " ORDER BY name"
             ),
-            {"e": event_id},
+            params,
         ).all()
     else:
         rows = db.execute(
             text(
                 "SELECT id, name, source, is_sample, geom AS gj "
-                "FROM flood_zones WHERE event_id = :e ORDER BY name"
+                "FROM flood_zones WHERE event_id = :e" + clause + " ORDER BY name"
             ),
-            {"e": event_id},
+            params,
         ).all()
     features: list[dict] = []
     for zid, name, source, is_sample, gj in rows:
@@ -188,14 +214,29 @@ def zones_geojson(db: Session, event_id: str) -> list[dict]:
 
 
 def evaluate_flood_signal(
-    db: Session, event_id: str, points: list[tuple[float | None, float | None]]
+    db: Session,
+    event_id: str,
+    points: list[tuple[float | None, float | None]],
+    *,
+    ignore_sample: bool | None = None,
 ) -> str:
-    """Compute the report-level flood signal (see module docstring)."""
-    if count_zones(db, event_id) == 0:
+    """Compute the report-level flood signal (see module docstring).
+
+    When ``ignore_sample`` is omitted and ``DEMO_MODE`` is off, sample zones
+    are ignored. An event whose only zones are hand-drawn then scores
+    ``NO_FLOOD_LAYER``. The demo seeder passes ``ignore_sample=False`` so a
+    ``--force`` seed still matches the sample layer it just inserted.
+    """
+    if ignore_sample is None:
+        from .config import settings
+
+        ignore_sample = not settings.demo_mode
+    if count_zones(db, event_id, include_sample=not ignore_sample) == 0:
         return "NO_FLOOD_LAYER"
     gps = [(lat, lon) for lat, lon in points if lat is not None and lon is not None]
     if not gps:
         return "NO_GPS"
+    clause = _sample_sql(ignore_sample)
 
     if _pg(db):
         any_near = False
@@ -204,16 +245,16 @@ def evaluate_flood_signal(
                 text(
                     "SELECT EXISTS ("
                     "  SELECT 1 FROM flood_zones z"
-                    "  WHERE z.event_id = :eid AND ST_Intersects("
+                    "  WHERE z.event_id = :eid" + clause + " AND ST_Intersects("
                     "    z.geom,"
                     "    ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography)), "
                     "EXISTS ("
                     "  SELECT 1 FROM flood_zones z"
-                    "  WHERE z.event_id = :eid AND ST_DWithin("
+                    "  WHERE z.event_id = :eid" + clause + " AND ST_DWithin("
                     "    z.geom,"
                     "    ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography, 500))"
                 ),
-                {"eid": event_id, "lon": lon, "lat": lat},
+                _sample_params(ignore_sample, {"eid": event_id, "lon": lon, "lat": lat}),
             ).one()
             if inside:
                 return "INSIDE_FLOOD_ZONE"
@@ -223,7 +264,8 @@ def evaluate_flood_signal(
 
     # SQLite: load the event's polygons once, evaluate in Python.
     rows = db.execute(
-        text("SELECT geom FROM flood_zones WHERE event_id = :e"), {"e": event_id}
+        text("SELECT geom FROM flood_zones WHERE event_id = :e" + clause),
+        _sample_params(ignore_sample, {"e": event_id}),
     ).all()
     polygons = [json.loads(r[0])["coordinates"] for r in rows]
     any_near = False

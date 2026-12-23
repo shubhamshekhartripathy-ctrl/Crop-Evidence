@@ -10,6 +10,7 @@ import {
   installSyncWakeup,
   onSyncEvent,
   pendingWakeDelayMs,
+  queueIntimation,
   runSync,
   type SyncEvent,
 } from "./sync";
@@ -484,5 +485,76 @@ describe("phase 6 wake-up (D27)", () => {
     const status = events.find((e) => e.kind === "status");
     expect(status?.status).toBe(201);
     expect(status?.type).toBe("create");
+  });
+});
+
+describe("stage 4 outbox", () => {
+  it("429 honours Retry-After and never parks the report", async () => {
+    await seedDraft();
+    await enqueue([{ type: "create" }]);
+    stubFetch([
+      {
+        match: () => true,
+        respond: () =>
+          new Response(JSON.stringify({ detail: "slow" }), {
+            status: 429,
+            headers: { "Retry-After": "30" },
+          }),
+      },
+    ]);
+    await runSync();
+    const op = await db.outbox.toCollection().first();
+    expect(op?.done).toBe(0);
+    expect(op?.lastError).toBe("network");
+    expect(op?.nextAttemptAt).toBeGreaterThanOrEqual(Date.now() + 30_000);
+    expect(await db.drafts.get("r1")).toBeTruthy();
+  });
+
+  it("a stripped photo (server sha differs) is success, not SHA256_MISMATCH", async () => {
+    await seedDraft();
+    await seedPhoto("p1");
+    await enqueue([
+      { type: "create" },
+      { type: "photo", photoId: "p1" },
+    ]);
+    stubFetch([
+      {
+        match: isPhoto,
+        respond: () => json({ status: "created", server_sha256: "b".repeat(64) }, 201),
+      },
+      { match: () => true, respond: () => json({ status: "created" }, 201) },
+    ]);
+    await runSync();
+    expect((await db.photos.get("p1"))?.state).toBe("synced");
+    const ops = await db.outbox.toArray();
+    expect(ops.every((o) => o.done === 1)).toBe(true);
+    expect(ops.some((o) => o.lastError === "sha256_mismatch")).toBe(false);
+  });
+
+  it("offline report plus PMFBY docket syncs PUT, photo, submit, then PATCH", async () => {
+    await seedDraft();
+    await seedPhoto("p1");
+    await enqueue([
+      { type: "create" },
+      { type: "photo", photoId: "p1" },
+      { type: "submit", photoIds: ["p1"] },
+    ]);
+    const { calls } = stubFetch([
+      { match: isSubmit, respond: () => json(RECEIPT("r1", 1), 200) },
+      { match: isPhoto, respond: () => json({ status: "created", server_sha256: "b".repeat(64) }, 201) },
+      { match: isIntimation, respond: () => json({ status: "ok" }, 200) },
+      { match: () => true, respond: () => json({ status: "created" }, 201) },
+    ]);
+    // Same call EvidencePacket's intimation form makes after an offline save.
+    await queueIntimation("r1", "2026-12-10T11:00:00.000Z", "PMFBY-14447");
+    await runSync();
+    const interesting = calls.filter((c) => !c.includes("/events"));
+    expect(interesting[0]).toMatch(/^PUT /);
+    expect(interesting[0]).not.toContain("/photos/");
+    expect(interesting[1]).toContain("/photos/");
+    expect(interesting[2]).toContain("/submit");
+    expect(interesting[3]).toContain("/intimation");
+    expect(interesting[3]).toMatch(/^PATCH /);
+    expect(await db.outbox.where("done").equals(0).count()).toBe(0);
   });
 });

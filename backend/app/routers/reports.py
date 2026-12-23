@@ -34,8 +34,10 @@ from sqlalchemy.orm import Session
 
 from ..audit import append_audit, latest_audit
 from ..auth import full_officer_or_none
+from ..clock_skew import parse_client_time, skew_ms
 from ..config import settings
 from ..db import get_db, insert_ignore
+from ..jpeg_meta import MalformedJpeg, strip_jpeg_metadata
 from ..domain import compute_72h_status, to_utc
 from ..flood import evaluate_flood_signal
 from ..hashing import payload_hash_from_model, sha256_hex, tokens_equal
@@ -125,6 +127,23 @@ def _photo_extension(fmt: str) -> str:
     return {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}[fmt]
 
 
+def _apply_clock_skew(report: Report, header: str | None, now: datetime) -> None:
+    """Store the latest skew. A bad header leaves the column untouched."""
+    skew = skew_ms(now, parse_client_time(header))
+    if skew is not None:
+        report.clock_skew_ms = skew
+
+
+def _photo_retry(existing: Photo, incoming_sha: str) -> bool:
+    """True when this upload is a retry of bytes we already accepted.
+
+    After a lossless strip, ``server_sha256`` differs from ``client_sha256``.
+    The retry matches the incoming hash to ``client_sha256`` (the bytes the
+    phone still holds), not to the stored hash.
+    """
+    return existing.client_sha256 == incoming_sha or existing.server_sha256 == incoming_sha
+
+
 def _receipt(db: Session, report: Report) -> dict:
     photo_count = len(
         db.scalars(select(Photo.id).where(Photo.report_id == report.id)).all()
@@ -154,6 +173,7 @@ def upsert_report(
     token: str = Depends(require_token),
     db: Session = Depends(get_db),
     _limit: None = Depends(rate_limit("write")),
+    x_client_time: str | None = Header(default=None),
 ):
     """Idempotent create. A draft is frozen after its first upload attempt:
     the server accepts exactly one payload per id, forever (until deletion).
@@ -194,10 +214,20 @@ def upsert_report(
         "consent_at": body.consent_at,
         "consent_version": body.consent_version,
         "received_at": now,
+        "clock_skew_ms": skew_ms(now, parse_client_time(x_client_time)),
     }
 
     existing = db.get(Report, rid)
     if existing is not None:
+        # Skew is not part of payload_hash. A retry seconds later stays 200
+        # and records the latest clock, instead of 409.
+        if (
+            tokens_equal(existing.upload_token_hash, token)
+            and existing.deleted_at is None
+            and existing.payload_hash == new_hash
+        ):
+            _apply_clock_skew(existing, x_client_time, now)
+            db.commit()
         return _conflict_order(existing, new_hash, token)
 
     # INSERT ... ON CONFLICT (id) DO NOTHING. Do NOT trust rowcount here:
@@ -209,6 +239,7 @@ def upsert_report(
     if row is None:  # pragma: no cover - defensive
         raise HTTPException(status_code=500, detail="Insert did not persist")
     if row.payload_hash == new_hash and tokens_equal(row.upload_token_hash, token):
+        _apply_clock_skew(row, x_client_time, now)
         # REPORT_CREATED audit: only when this request actually inserted the
         # row (we only reach the insert path when the row was absent above).
         # Re-select FOR UPDATE first so a truly concurrent identical create
@@ -219,7 +250,7 @@ def upsert_report(
         ).scalar_one()
         if latest_audit(db, rid) is None:
             append_audit(db, locked, AuditActor.FARMER, AuditAction.REPORT_CREATED, {})
-            db.commit()
+        db.commit()
         return JSONResponse(
             {"id": rid, "payload_hash": new_hash, "status": "created"},
             status_code=201,
@@ -255,10 +286,13 @@ async def upload_photo(
     gps_accuracy_m: float | None = Form(None),
     location_lat: float | None = Form(None),
     location_lon: float | None = Form(None),
+    location_source: str | None = Form(None),
+    location_fix_at: datetime | None = Form(None),
     token: str = Depends(require_token),
     db: Session = Depends(get_db),
     storage: LocalDiskStorage = Depends(get_storage),
     _limit: None = Depends(rate_limit("write")),
+    x_client_time: str | None = Header(default=None),
 ):
     rid, pid = str(report_id), str(photo_id)
     report = load_report(db, rid, token, for_update=True)
@@ -274,6 +308,8 @@ async def upload_photo(
             gps_accuracy_m=gps_accuracy_m,
             location_lat=location_lat,
             location_lon=location_lon,
+            location_source=location_source or None,
+            location_fix_at=location_fix_at,
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors())
@@ -285,11 +321,11 @@ async def upload_photo(
     if len(data) == 0:
         raise HTTPException(status_code=422, detail="Empty upload")
 
-    # 2. SHA-256 proves the bytes arrived unchanged. Mismatch is TRANSIENT
-    #    (retry the upload) - the code field lets the client retry instead of
-    #    parking it next to permanent validation 422s.
-    server_sha = sha256_hex(data)
-    if meta.client_sha256.lower() != server_sha:
+    # 2. SHA-256 proves the bytes arrived unchanged. Compared BEFORE any
+    #    metadata strip, so a strip can never look like corruption in transit.
+    #    Mismatch is TRANSIENT (retry the upload).
+    incoming_sha = sha256_hex(data)
+    if meta.client_sha256.lower() != incoming_sha:
         return JSONResponse(
             status_code=422,
             content={"detail": "SHA-256 mismatch; retry upload", "code": "SHA256_MISMATCH"},
@@ -299,11 +335,14 @@ async def upload_photo(
     if existing is not None:
         if existing.report_id != rid:
             raise HTTPException(status_code=409, detail="Photo id belongs to another report")
-        if existing.server_sha256 == server_sha:
+        if _photo_retry(existing, incoming_sha):
             # Idempotent retry of a lost response - valid before AND after
-            # submit (spec section 2.3).
+            # submit. Matches client_sha256 even when a strip changed the
+            # stored bytes (spec section 2.3 + stage 4).
+            _apply_clock_skew(report, x_client_time, datetime.now(timezone.utc))
+            db.commit()
             return JSONResponse(
-                {"id": pid, "status": "unchanged", "server_sha256": server_sha},
+                {"id": pid, "status": "unchanged", "server_sha256": existing.server_sha256},
                 status_code=200,
             )
         if report.submitted_at is not None:
@@ -320,8 +359,17 @@ async def upload_photo(
             content={"detail": "Report already submitted", "code": "REPORT_ALREADY_SUBMITTED"},
         )
 
-    # 4. Real image decode + format check.
-    fmt = _validate_image(data)
+    # 4. Lossless metadata strip for JPEG, then a real decode of the bytes
+    #    we will store. Hash was already checked against the incoming bytes.
+    stored = data
+    stripped = False
+    if data[:2] == b"\xff\xd8":
+        try:
+            stored, stripped = strip_jpeg_metadata(data)
+        except MalformedJpeg:
+            raise HTTPException(status_code=400, detail="Malformed or truncated JPEG")
+    fmt = _validate_image(stored)
+    stored_sha = sha256_hex(stored)
 
     # One photo per (report, kind): a second id for an occupied slot is 409.
     occupied = db.scalar(
@@ -333,8 +381,8 @@ async def upload_photo(
     # SHA-256 lives in the storage key alongside the photo id (D2): a
     # conflicting upload or a rollback cleanup can never touch another
     # photo's file.
-    storage_key = f"reports/{rid}/{pid}/{server_sha}{_photo_extension(fmt)}"
-    storage.save_photo_bytes(storage_key, data)
+    storage_key = f"reports/{rid}/{pid}/{stored_sha}{_photo_extension(fmt)}"
+    storage.save_photo_bytes(storage_key, stored)
 
     try:
         # Phase 5: server-side dHash + advisory trust flags computed from
@@ -348,12 +396,19 @@ async def upload_photo(
         trust_flags.update(
             district_flag(meta.location_lat, meta.location_lon, report.district)
         )
-        photo_dhash = dhash_from_bytes(data)
+        photo_dhash = dhash_from_bytes(stored)
         # Phase 6: flat frames (popcount <= 2 or >= 62) would collide with
         # unrelated photos by construction - mark the photo informational
         # (non-countable) so duplicate matching can skip it both sides.
         if photo_dhash is not None and is_low_entropy_hash(photo_dhash):
             trust_flags[LOW_ENTROPY_FLAG] = True
+        if stripped:
+            trust_flags["metadata_stripped"] = True
+        elif fmt != "JPEG" and (
+            b"Exif" in stored or b"http://ns.adobe.com/xap/1.0/" in stored
+        ):
+            trust_flags["metadata_not_stripped"] = True
+        _apply_clock_skew(report, x_client_time, datetime.now(timezone.utc))
         db.add(
             Photo(
                 id=pid,
@@ -363,10 +418,12 @@ async def upload_photo(
                 location_lat=meta.location_lat,
                 location_lon=meta.location_lon,
                 gps_accuracy_m=meta.gps_accuracy_m,
+                location_source=meta.location_source,
+                location_fix_at=meta.location_fix_at,
                 captured_at=meta.captured_at,
                 capture_source=meta.capture_source.value,
                 client_sha256=meta.client_sha256.lower(),
-                server_sha256=server_sha,
+                server_sha256=stored_sha,
                 dhash=photo_dhash,
                 # Client-claimed EXIF instant; identical to captured_at today
                 # (the client only ever fills captured_at from EXIF - it
@@ -377,13 +434,23 @@ async def upload_photo(
         )
         db.commit()
     except IntegrityError:
-        # Concurrent upload filled UNIQUE(report_id, kind) between our check
-        # and our commit (spec: concurrent retries must not 500).
+        # Concurrent upload filled UNIQUE(report_id, kind) or the primary key
+        # between our check and our commit (spec: concurrent retries must not 500).
         db.rollback()
         storage.delete_photo_bytes(storage_key)  # do not orphan the file
+        winner = db.get(Photo, pid)
+        if winner is not None and winner.report_id == rid and _photo_retry(winner, incoming_sha):
+            fresh = db.get(Report, rid)
+            if fresh is not None:
+                _apply_clock_skew(fresh, x_client_time, datetime.now(timezone.utc))
+                db.commit()
+            return JSONResponse(
+                {"id": pid, "status": "unchanged", "server_sha256": winner.server_sha256},
+                status_code=200,
+            )
         raise HTTPException(status_code=409, detail=f"Photo slot {meta.kind.value} already filled")
     return JSONResponse(
-        {"id": pid, "status": "created", "server_sha256": server_sha},
+        {"id": pid, "status": "created", "server_sha256": stored_sha},
         status_code=201,
     )
 
@@ -397,6 +464,7 @@ def submit_report(
     token: str = Depends(require_token),
     db: Session = Depends(get_db),
     _limit: None = Depends(rate_limit("write")),
+    x_client_time: str | None = Header(default=None),
 ):
     """Freeze the photo set and issue the server receipt.
 
@@ -413,6 +481,8 @@ def submit_report(
 
     if report.submitted_at is not None:
         if requested == stored:
+            _apply_clock_skew(report, x_client_time, datetime.now(timezone.utc))
+            db.commit()
             return JSONResponse(_receipt(db, report), status_code=200)
         return JSONResponse(
             status_code=409,
@@ -455,6 +525,7 @@ def submit_report(
     report.flood_signal = evaluate_flood_signal(db, report.event_id, photo_points)
 
     report.submitted_at = datetime.now(timezone.utc)
+    _apply_clock_skew(report, x_client_time, report.submitted_at)
     append_audit(
         db,
         report,
@@ -475,6 +546,7 @@ def patch_intimation(
     token: str = Depends(require_token),
     db: Session = Depends(get_db),
     _limit: None = Depends(rate_limit("write")),
+    x_client_time: str | None = Header(default=None),
 ):
     """Record the official intimation (helpline/insurer/bank docket).
 
@@ -495,6 +567,7 @@ def patch_intimation(
 
     report.intimated_at = body.intimated_at
     report.docket_number = body.docket_number
+    _apply_clock_skew(report, x_client_time, now)
     # Docket number is PII-adjacent: audit details stay empty (guardrail 5).
     append_audit(db, report, AuditActor.FARMER, AuditAction.INTIMATION_RECORDED, {})
     db.commit()

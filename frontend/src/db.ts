@@ -45,6 +45,9 @@ export interface PhotoRow {
   gpsAccuracyM?: number;
   lat?: number;
   lon?: number;
+  /** device | exif | none. Absent on rows saved before stage 4. */
+  locationSource?: "device" | "exif" | "none";
+  locationFixAt?: string;
   state: PhotoState;
 }
 

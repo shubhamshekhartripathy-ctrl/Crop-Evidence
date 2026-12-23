@@ -21,7 +21,7 @@ export interface SharePacket {
 }
 
 const REMINDER =
-  "PMFBY localised calamity and post-harvest losses are generally intimated within 72 hours. This message is not an official report.";
+  "PMFBY localised calamity and post-harvest losses are reported within 72 hours in the Crop Insurance App, with geotagged photos. Ordinary yield loss is area-based. This message is not an official report.";
 
 export function shareText(packet: SharePacket): string {
   const lines = [
