@@ -13,6 +13,7 @@ from collections import deque
 
 from fastapi import HTTPException, Request
 
+from .client_ip import client_ip
 from .config import settings
 
 
@@ -41,6 +42,11 @@ class SlidingWindowLimiter:
                 )
             bucket.append(now)
 
+    def reset(self) -> None:
+        """Drop every bucket. Tests call this so cases do not share state."""
+        with self._lock:
+            self._hits.clear()
+
 
 limiter = SlidingWindowLimiter()
 
@@ -57,7 +63,6 @@ def rate_limit(scope: str):
             if scope == "auth"
             else settings.rate_limit_write_per_min
         )
-        host = request.client.host if request.client else "unknown"
-        limiter.check(scope, host, limit)
+        limiter.check(scope, client_ip(request), limit)
 
     return dependency

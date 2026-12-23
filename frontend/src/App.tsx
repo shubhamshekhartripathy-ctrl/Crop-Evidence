@@ -10,6 +10,8 @@ import SiteFooter from "./components/shell/SiteFooter";
 import ToastHost from "./components/shell/ToastHost";
 import TopNav from "./components/shell/TopNav";
 import { requestPersistentStorage } from "./db";
+import { startWatch, stopWatch } from "./lib/geo";
+import UnsentBanner from "./components/UnsentBanner";
 import { useI18n } from "./lib/i18n";
 import { parsePath, navigate, onNavigate, type Route } from "./lib/router";
 
@@ -66,6 +68,17 @@ export default function App() {
     return onNavigate(() => setRoute(parsePath(window.location.pathname)));
   }, []);
 
+  // Device GPS only while the report shell is open. clearWatch on leave.
+  // A missing fix must not block the form (the hook never throws).
+  useEffect(() => {
+    if (route.name !== "report") {
+      stopWatch();
+      return;
+    }
+    startWatch();
+    return () => stopWatch();
+  }, [route.name]);
+
   const demoOn =
     typeof window !== "undefined" &&
     new URLSearchParams(window.location.search).get("demo") === "1";
@@ -118,6 +131,7 @@ export default function App() {
         </Suspense>
       ) : (
         <>
+          <UnsentBanner />
           <div className="flex gap-2 overflow-x-auto px-4 pt-3">
             {(["form", "list", "data"] as const).map((tabId) => (
               <button

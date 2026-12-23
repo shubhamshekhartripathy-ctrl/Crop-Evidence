@@ -26,6 +26,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    BigInteger,
     Integer,
     String,
     Text,
@@ -202,6 +203,10 @@ class Report(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     flood_signal: Mapped[str | None] = mapped_column(String(24), nullable=True)  # null until submit
+    # Stage 4: server UTC minus X-Client-Time, milliseconds. BIGINT so a
+    # reset clock (1970/2020) cannot overflow a 32-bit INTEGER. Not part of
+    # payload_hash.
+    clock_skew_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     review_status: Mapped[str] = mapped_column(enum_col(ReviewStatus), default=ReviewStatus.PENDING.value)
 
 
@@ -221,6 +226,9 @@ class Photo(Base):
     location_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
     location_lon: Mapped[float | None] = mapped_column(Float, nullable=True)
     gps_accuracy_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Stage 4: device | exif | none. Nullable for rows written before the column.
+    location_source: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    location_fix_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     capture_source: Mapped[str] = mapped_column(

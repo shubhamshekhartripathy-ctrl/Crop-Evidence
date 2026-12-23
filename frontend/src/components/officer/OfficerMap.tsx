@@ -155,6 +155,16 @@ export default function OfficerMap({ reports }: Props) {
                     {REVIEW_STATUS_LABELS[r.review_status] ?? r.review_status}
                     <br />
                     <em>{hasGps ? UI.sourceGps : UI.sourceCentroid}</em>
+                    {"flood_signal" in r && (
+                      <>
+                        <br />
+                        <span data-testid="map-flood-signal">
+                          {r.flood_signal
+                            ? (UI.floodLegend[r.flood_signal] ?? r.flood_signal)
+                            : UI.floodLegend.NO_FLOOD_LAYER}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </Popup>
               </CircleMarker>

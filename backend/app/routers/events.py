@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..auth import require_officer
+from ..config import settings
 from ..db import get_db
 from ..flood import ensure_sample_zones, zones_geojson
 from ..models import Event
@@ -34,9 +35,11 @@ def active_events(db: Session = Depends(get_db)) -> ActiveEventsOut:
     # Phase 5: make sure every active event has its SAMPLE layer (idempotent,
     # count-guarded). Shape of the flood stub below is unchanged (phase-1
     # contract); the real features live on GET /events/{id}/flood-zones.
-    for event in events:
-        ensure_sample_zones(db, event.id)
-    db.commit()
+    # Stage 4: never insert the hand-drawn layer when DEMO_MODE is off.
+    if settings.demo_mode:
+        for event in events:
+            ensure_sample_zones(db, event.id)
+        db.commit()
     return ActiveEventsOut(
         events=[EventOut.model_validate(e, from_attributes=True) for e in events],
         flood={
@@ -71,9 +74,13 @@ def event_flood_zones(
     event = db.get(Event, event_id)
     if event is None:
         raise HTTPException(status_code=404, detail="Unknown event id")
-    ensure_sample_zones(db, event_id)
-    db.commit()
-    features = zones_geojson(db, event_id)
+    # Stage 4: a non-demo officer must not insert or receive sample polygons.
+    if settings.demo_mode:
+        ensure_sample_zones(db, event_id)
+        db.commit()
+        features = zones_geojson(db, event_id)
+    else:
+        features = zones_geojson(db, event_id, include_sample=False)
     sources = sorted({f["properties"]["source"] for f in features})
     return {
         "type": "FeatureCollection",

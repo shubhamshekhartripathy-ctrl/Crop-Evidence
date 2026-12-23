@@ -109,4 +109,7 @@ export const UI = {
   sampleBadge: "SAMPLE DATA",
   mapNoZones: "No flood zones for the active event.",
   mapZonesError: "Flood layer unavailable.",
+  clockSkewWarning:
+    "This phone's clock differed from the server by more than 5 minutes when the report was sent. Times on the report may not match the server.",
+  metadataStripped: "Photo metadata was removed before storage.",
 } as const;

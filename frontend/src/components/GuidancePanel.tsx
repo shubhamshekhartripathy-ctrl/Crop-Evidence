@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useI18n } from "../lib/i18n";
 import { windowLabel } from "../lib/labels";
 import type { Window72hStatus } from "../lib/window72h";
@@ -26,12 +27,26 @@ const TONE: Record<Window72hStatus, string> = {
  */
 export default function GuidancePanel({ status, source, damageObservedAt, now }: Props) {
   const { t } = useI18n();
+  const [tick, setTick] = useState(0);
+  // Live countdown only when the caller did not pin `now` (tests stay stable).
+  useEffect(() => {
+    if (now || status !== "STILL_OPEN") return;
+    const id = setInterval(() => setTick((n) => n + 1), 30_000);
+    return () => clearInterval(id);
+  }, [now, status]);
 
   let hoursLeft: number | null = null;
+  let countdown = "";
   if (status === "STILL_OPEN" && damageObservedAt) {
     const deadline = new Date(damageObservedAt).getTime() + 72 * 60 * 60 * 1000;
-    const remaining = deadline - (now ?? new Date()).getTime();
-    hoursLeft = Math.max(0, Math.ceil(remaining / (60 * 60 * 1000)));
+    const clock = now ?? new Date();
+    void tick;
+    const remaining = Math.max(0, deadline - clock.getTime());
+    hoursLeft = Math.ceil(remaining / (60 * 60 * 1000));
+    const totalMin = Math.floor(remaining / 60_000);
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    countdown = t("guidance.countdown").replace("{h}", String(h)).replace("{m}", String(m));
   }
 
   return (
@@ -53,8 +68,9 @@ export default function GuidancePanel({ status, source, damageObservedAt, now }:
         </span>
       )}
       {hoursLeft !== null && (
-        <p className="mt-1 text-xs text-amber-800">
+        <p className="mt-1 text-xs text-amber-800" data-testid="guidance-countdown">
           {t("guidance.hours_left").replace("{n}", String(hoursLeft))}
+          {countdown ? ` · ${countdown}` : ""}
         </p>
       )}
 

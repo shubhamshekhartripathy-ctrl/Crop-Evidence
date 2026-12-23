@@ -14,6 +14,8 @@ export interface ApiResult<T = unknown> {
   status: number;
   body: T | null;
   networkError: boolean;
+  /** Delta-seconds Retry-After, or null when the header is missing or an HTTP-date. */
+  retryAfterMs: number | null;
 }
 
 /** Recorded mutating request for the demo Duplicate Resend control.
@@ -48,10 +50,15 @@ async function guardedReq<T>(
   // Demo fault injection: null (pass-through) unless ?demo=1 registered a hook.
   const fault = fireDemoFault({ url, method: init.method ?? "GET" });
   if (fault?.kind === "offline") {
-    return { status: 0, body: null, networkError: true };
+    return { status: 0, body: null, networkError: true, retryAfterMs: null };
   }
   if (fault?.kind === "status503") {
-    return { status: 503, body: { detail: "simulated 503 (demo)" } as T, networkError: false };
+    return {
+      status: 503,
+      body: { detail: "simulated 503 (demo)" } as T,
+      networkError: false,
+      retryAfterMs: null,
+    };
   }
   try {
     const res = await fetch(url, init);
@@ -74,10 +81,28 @@ async function guardedReq<T>(
     } catch {
       body = null;
     }
-    return { status: res.status, body: body as T, networkError: false };
+    return {
+      status: res.status,
+      body: body as T,
+      networkError: false,
+      retryAfterMs: parseRetryAfterMs(res.headers.get("Retry-After")),
+    };
   } catch {
-    return { status: 0, body: null, networkError: true };
+    return { status: 0, body: null, networkError: true, retryAfterMs: null };
   }
+}
+
+/** Delta-seconds only. An HTTP-date is ignored so the caller uses backoff. */
+export function parseRetryAfterMs(header: string | null): number | null {
+  if (!header) return null;
+  const trimmed = header.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const seconds = Number(trimmed);
+  return Number.isFinite(seconds) ? seconds * 1000 : null;
+}
+
+function clientTimeHeader(extra: Record<string, string> = {}): Record<string, string> {
+  return { ...extra, "X-Client-Time": new Date().toISOString() };
 }
 
 /** Demo Duplicate Resend: re-dispatch the recorded request verbatim and
@@ -123,7 +148,7 @@ export function putReport(
     `${API_BASE}/api/v1/reports/${id}`,
     {
       method: "PUT",
-      headers: { ...tokenHeaders(token), "Content-Type": "application/json" },
+      headers: clientTimeHeader({ ...tokenHeaders(token), "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     },
     true,
@@ -138,7 +163,7 @@ export function putPhoto(
 ): Promise<ApiResult> {
   return guardedReq(`${API_BASE}/api/v1/reports/${reportId}/photos/${photoId}`, {
     method: "PUT",
-    headers: tokenHeaders(token),
+    headers: clientTimeHeader(tokenHeaders(token)),
     body: form,
   });
 }
@@ -153,7 +178,7 @@ export function putSubmit(
     `${API_BASE}/api/v1/reports/${reportId}/submit`,
     {
       method: "POST",
-      headers: { ...tokenHeaders(token), "Content-Type": "application/json" },
+      headers: clientTimeHeader({ ...tokenHeaders(token), "Content-Type": "application/json" }),
       body: JSON.stringify({ photo_ids: photoIds }),
     },
     true,

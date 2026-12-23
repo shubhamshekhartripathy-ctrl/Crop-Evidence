@@ -8,8 +8,9 @@ payload_hash (spec section 5).
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .constants import CROP_TYPES, ODISHA_DISTRICTS, SUPPORTED_LOCALES
 from .models import CaptureSource, ClaimType, PhotoKind, ReviewStatus, Tenure
@@ -92,11 +93,30 @@ class PhotoUploadMeta(BaseModel):
     gps_accuracy_m: float | None = Field(default=None, ge=0)
     location_lat: float | None = Field(default=None, ge=-90, le=90)
     location_lon: float | None = Field(default=None, ge=-180, le=180)
+    # Stage 4. Omitted by older clients; invalid values are 422.
+    location_source: Literal["device", "exif", "none"] | None = None
+    location_fix_at: datetime | None = None
 
-    @field_validator("captured_at")
+    @field_validator("captured_at", "location_fix_at")
     @classmethod
     def _utc(cls, v) -> datetime | None:
         return _as_utc(v) if v is not None else v
+
+    @model_validator(mode="after")
+    def _reject_null_island(self):
+        """Android sometimes writes GPS (0, 0). That is not a fix."""
+        lat, lon = self.location_lat, self.location_lon
+        if (
+            lat is not None
+            and lon is not None
+            and abs(lat) < 1e-6
+            and abs(lon) < 1e-6
+        ):
+            self.location_lat = None
+            self.location_lon = None
+            if self.location_source == "exif":
+                self.location_source = "none"
+        return self
 
 
 class ReportSummary(BaseModel):
@@ -306,6 +326,9 @@ class OfficerReportListItem(BaseModel):
     # Phase 5: count of photos with countable trust flags (time/district).
     # EXIF_MISSING is informational and never counted (budget phones strip it).
     trust_flag_count: int = 0
+    # Stage 4: masked to null when DEMO_MODE is off and the event has no
+    # non-sample flood zone. Stored rows are not rewritten.
+    flood_signal: str | None = None
 
     @field_validator("submitted_at", "received_at")
     @classmethod
@@ -371,6 +394,8 @@ class OfficerReportDetailOut(OfficerReportListItem):
     # Phase 5: flood signal (computed at first submit, event-scoped) and the
     # advisory trust block (duplicates + cross-photo distance).
     flood_signal: str | None = None
+    # Stage 4: advisory only. Absent/unparseable X-Client-Time leaves this null.
+    clock_skew_ms: int | None = None
     trust: TrustInfoOut = TrustInfoOut()
 
     @field_validator("damage_observed_at", "consent_at")

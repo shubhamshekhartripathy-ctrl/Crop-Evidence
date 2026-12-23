@@ -105,6 +105,9 @@ test("offline shell + offline EXIF report + packet honesty + auto-sync + APP1 st
     .getByRole("checkbox", { name: /I have read the notice above and agree/i })
     .check();
   await page.getByRole("button", { name: "Check before sending" }).click();
+  // Stage 4: the draft is on this phone, and the helpline link is still there.
+  await expect(page.getByTestId("unsent-banner")).toBeVisible();
+  await expect(page.locator('a[href="tel:14447"]').first()).toBeVisible();
 
   // ---------- 4. freeze offline: honest not-received state ----------
   await expect(page.getByRole("button", { name: "Confirm & Send" })).toBeVisible();

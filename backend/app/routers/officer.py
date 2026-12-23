@@ -29,8 +29,10 @@ from sqlalchemy.orm import Session
 
 from ..audit import append_audit, verify_audit_chain
 from ..auth import require_full_officer, require_officer
+from ..config import settings
 from ..db import get_db
 from ..domain import compute_72h_status
+from ..flood import events_with_non_sample_zones
 from ..models import AuditAction, AuditActor, AuditEvent, Photo, Report, ReviewStatus
 from ..ratelimit import rate_limit
 from ..schemas import (
@@ -222,12 +224,25 @@ def _cross_photo_distance(photos: list[Photo]) -> float | None:
     return round(best, 2) if best is not None else None
 
 
+def _visible_flood_signal(report: Report, real_events: set[str]) -> str | None:
+    """Hide a sample-derived verdict when the live layer is not synthetic.
+
+    DEMO_MODE on: the stored signal (including SAMPLE DATA) is shown.
+    DEMO_MODE off and the event has a non-sample zone: the stored signal.
+    DEMO_MODE off and only sample zones exist: null. The row is not rewritten.
+    """
+    if settings.demo_mode or report.event_id in real_events:
+        return report.flood_signal
+    return None
+
+
 def _list_item(
     report: Report,
     claims: dict,
     photo_count: int,
     coords: dict[str, tuple[float, float]],
     trust_flag_count: int = 0,
+    real_events: set[str] | None = None,
 ) -> OfficerReportListItem:
     demo = _is_demo(claims)
     name = mask_name(report.farmer_name) if demo and not report.is_seed else report.farmer_name
@@ -259,6 +274,7 @@ def _list_item(
         map_lat=lat,
         map_lon=lon,
         trust_flag_count=trust_flag_count,
+        flood_signal=_visible_flood_signal(report, real_events or set()),
     )
 
 
@@ -321,9 +337,12 @@ def list_reports(
     )
     counts, coords = _photo_maps(db, [r.id for r in rows])
     trust_counts = _trust_counts(db, [r.id for r in rows])
+    real_events = events_with_non_sample_zones(db, [r.event_id for r in rows])
     return OfficerReportListOut(
         items=[
-            _list_item(r, claims, counts.get(r.id, 0), coords, trust_counts.get(r.id, 0))
+            _list_item(
+                r, claims, counts.get(r.id, 0), coords, trust_counts.get(r.id, 0), real_events
+            )
             for r in rows
         ],
         total=total,
@@ -381,13 +400,14 @@ def export_reports_csv(
         .all()
     )
     counts, _ = _photo_maps(db, [r.id for r in rows])
+    real_events = events_with_non_sample_zones(db, [r.event_id for r in rows])
     header = [
         "report_id", "farmer_name", "phone", "district", "village",
         "survey_number", "tenure", "crop_type", "claim_type",
         "insurance_application_no", "damage_observed_at", "damaged_area_acres",
         "estimated_loss_pct", "filed_by_helper", "submitted_locale",
         "submitted_at", "received_at", "intimated_at", "docket_number",
-        "review_status", "window_72h_status", "photo_count",
+        "review_status", "window_72h_status", "photo_count", "flood_signal",
     ]
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -424,6 +444,7 @@ def export_reports_csv(
                         datetime.now(timezone.utc),
                     ),
                     counts.get(r.id, 0),
+                    _visible_flood_signal(r, real_events),
                 )
             ]
         )
@@ -458,8 +479,14 @@ def get_report(
     counts, coords = _photo_maps(db, [report.id])
     trust_counts = _trust_counts(db, [report.id])
 
+    real_events = events_with_non_sample_zones(db, [report.event_id])
     item = _list_item(
-        report, claims, counts.get(report.id, 0), coords, trust_counts.get(report.id, 0)
+        report,
+        claims,
+        counts.get(report.id, 0),
+        coords,
+        trust_counts.get(report.id, 0),
+        real_events,
     )
     # Detail overrides the list masking: OFFICER sees full name+phone; DEMO
     # sees them only for synthetic seed rows (guardrail 3).
@@ -539,7 +566,7 @@ def get_report(
             for e in events
         ],
         audit_chain_valid=chain_valid,
-        flood_signal=report.flood_signal,
+        clock_skew_ms=report.clock_skew_ms,
         trust=trust,
     )
 

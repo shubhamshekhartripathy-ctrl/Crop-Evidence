@@ -18,6 +18,7 @@ import { navigate } from "../lib/router";
 import { shareText, shareViaWhatsApp } from "../lib/shareText";
 import { emitToast } from "../lib/toast";
 import GuidancePanel from "./GuidancePanel";
+import IntimationForm from "./IntimationForm";
 
 /** Bilingual label: active locale + English gloss in parentheses (packet rule). */
 function Bi({ k }: { k: string }) {
@@ -189,6 +190,13 @@ export default function EvidencePacket({ reportId }: { reportId: string }) {
         source={hasReceipt ? "server" : "device"}
         damageObservedAt={damageAt}
       />
+      {claimType === "INSURED_PMFBY" && (
+        <IntimationForm
+          reportId={draft.id}
+          claimType={claimType}
+          damageObservedAt={damageAt}
+        />
+      )}
 
       {/* Honesty banner — before a server receipt exists. */}
       {!hasReceipt && (

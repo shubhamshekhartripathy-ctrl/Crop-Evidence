@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 5 * 1024 * 1024  # 5 MB per photo request
     max_image_pixels: int = 24_000_000  # ~24 MP decode cap
 
-    consent_version: str = "2026-12-16.2"  # matches frontend CONSENT_VERSION (Phase 3)
+    consent_version: str = "2026-12-23.1"  # matches frontend CONSENT_VERSION (Stage 4)
     app_version: str = "0.1.0"
 
     # --- Officer auth (phase 4, guardrail 3) ---

@@ -86,7 +86,7 @@ describe("i18n catalog parity (no raw enum codes can reach farmer UI)", () => {
       expect(String(cat["policy.source_pmfby"]), name).toContain("PRID 2191224");
       expect(String(cat["policy.source_odisha"]), name).toContain("3654.pdf");
       expect(String(cat["policy.odisha_33"]), name).toContain("33%");
-      expect(String(cat["consent.version"]), name).toContain("2026-12-16.2");
+      expect(String(cat["consent.version"]), name).toContain("2026-12-23.1");
     }
   });
 });
